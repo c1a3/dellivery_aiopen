@@ -25,6 +25,11 @@ Real engineering decisions, trade-offs, bugs encountered, and honest record of A
 5. **Live LLM benchmark & deprecated model IDs:** Testing live returned `404` for `gemini-2.5-flash`, `gemini-2.5-flash-lite`, and `llama-3.3-70b-versatile`, `503` spikes on `gemini-flash-latest`, and `25.7s` latency on `gemini-3.5-flash`. Benchmarking the live catalogs showed Groq `qwen/qwen3.8-27b` (`138ms`), `openai/gpt-oss-120b` (`276ms`), and `gemini-3.5-flash-lite` (`3.3s`). Reordered `src/lib/llm.ts` to Groq primary with multi-model + cross-provider Gemini fallback.
 6. **TMS_API_KEY onboarding mistake:** `POST /v1/sandbox/tenants` returns `{ tenant_id, api_key, ndr_events }`; pasting the whole JSON blob caused `401 UNAUTHORIZED`. Extracted the bare `tms_...` key and added clear docs so nobody repeats it.
 7. **PII audit view asymmetry on multi-turn address updates (caught during live visual QA):** When a customer fixed a truncated pincode on turn 2, the stored `maskedText` on the bot's confirmation reply missed the `line1` gathered on turn 1. Now `maskPii` explicitly includes `addressLine1` from `pendingAction` / `mergedLine1` when recording `maskedReplies`.
+8. **Post-deploy audit hardening:**
+   - Added dedicated `FUTURE_DELIVERY_REQUESTED` openers across EN/Hinglish/HI/TA (previously fell back to `CUSTOMER_NOT_REACHABLE` text).
+   - Fixed Groq `429` failover to jump straight to Gemini instead of burning 2 extra org-level `429` calls, plus 1 short transient retry pass.
+   - Added landmark-less Indian address parsing + PII masking fallback (caught a regex whitespace bug where `[^।\n,0-9]` swallowed `400053` via the leading space).
+   - Added the Brand filter dropdown on `/` and an inline TMS pincode serviceability `Check` button backed by `GET /api/pincodes/[pincode]`.
 
 ## Verified Live Results (2026-12-24)
 - **Unit tests (`vitest run`):** `20 / 20` passed (5xx backoff, `429 Retry-After`, pagination, per-key limiter, dropped-write idempotency, IST Sunday rejection, PII round-trip, `STOP` lock, discount blocker, brand policy block, human takeover).
