@@ -17,6 +17,11 @@ const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
 const INLINE_STREET_ADDRESS_REGEX =
   /\b((?:flat|h\.?\s*no\.?|house|plot|apt|apartment|block|villa|room|shop|floor|sector|[A-Z]-\d{1,4})[^,\n]*(?:,[^,\n]*){0,2}?)(?=\s*,\s*(?:(?:near|opp\.?|opposite|behind|beside|landmark\b)|[^,।\n]+\s+(?:ke\s+paas\b|के\s+पास|அருகில்)))/gi;
 
+// Fallback for addresses supplied without a landmark cue, e.g. "Flat 401, Lotus Residency, 400053"
+// or a standalone follow-up turn "House 12, Sector 5".
+const INLINE_ADDRESS_NO_LANDMARK_REGEX =
+  /\b((?:flat|h\.?\s*no\.?|house|plot|apt|apartment|block|villa|room|shop|floor|[A-Z]-\d{1,4})\s+[^।\n,]+(?:,\s*[^।\n,0-9\s][^।\n,]*){0,2})(?=\s*(?:,\s*(?:pincode|pin\s*code|\bpin\b|पिनकोड|பின்கோடு|\d{5,7})|$))/gi;
+
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -68,10 +73,15 @@ export function maskPii(
   masked = masked.replace(PHONE_REGEX, (m) => putToken("PHONE", m, () => ++phoneIdx));
   masked = masked.replace(EMAIL_REGEX, (m) => putToken("EMAIL", m, () => ++emailIdx));
 
-  // 3. Inline street addresses supplied during ADDRESS_ISSUE updates.
+  // 3. Inline street addresses supplied during ADDRESS_ISSUE updates (with or without landmark).
   masked = masked.replace(INLINE_STREET_ADDRESS_REGEX, (match) => {
     const clean = match.trim().replace(/,$/, "");
     if (clean.length < 4 || clean.includes("[ADDRESS_")) return match;
+    return putToken("ADDRESS", clean, () => ++addrIdx);
+  });
+  masked = masked.replace(INLINE_ADDRESS_NO_LANDMARK_REGEX, (match) => {
+    const clean = match.trim().replace(/,$/, "");
+    if (clean.length < 5 || clean.includes("[ADDRESS_")) return match;
     return putToken("ADDRESS", clean, () => ++addrIdx);
   });
 

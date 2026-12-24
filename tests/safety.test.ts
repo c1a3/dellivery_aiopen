@@ -42,6 +42,12 @@ describe("PII masking & log redaction", () => {
     expect(taMasked).not.toContain("B-17");
     expect(taMasked).not.toContain("Green Park Extension");
     expect(taMasked).toContain("600020");
+
+    const noLandmark = "Flat 401, Lotus Residency, 400053";
+    const noLandmarkMasked = maskPii(noLandmark).masked;
+    expect(noLandmarkMasked).not.toContain("Flat 401");
+    expect(noLandmarkMasked).not.toContain("Lotus Residency");
+    expect(noLandmarkMasked).toContain("400053");
   });
 
   it("redacts secrets, phones, and line1 in structured log objects", () => {

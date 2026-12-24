@@ -122,6 +122,18 @@ describe("Conversation agent state machine", () => {
       landmark: "SBI ATM",
       pincode: "110016",
     });
+
+    expect(extractAddressParts("Flat 401, Lotus Residency, 400053")).toEqual({
+      line1: "Flat 401, Lotus Residency",
+      landmark: undefined,
+      pincode: "400053",
+    });
+
+    expect(extractAddressParts("House 12, Sector 5")).toEqual({
+      line1: "House 12, Sector 5",
+      landmark: undefined,
+      pincode: undefined,
+    });
   });
 
   it("confirms back before writing to TMS, then executes exactly once", async () => {

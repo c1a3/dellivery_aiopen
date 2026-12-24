@@ -324,6 +324,21 @@ export function extractAddressParts(text: string): {
     }
   }
 
+  // Fallback when customer provides a street address without a landmark cue.
+  if (!line1) {
+    const strippedTail = cleaned
+      .replace(/(?:,\s*|\s+)(?:pincode|pin\s*code|\bpin\b|पिनकोड|பின்கோடு)?\s*\d{5,7}\s*$/i, "")
+      .replace(/^[,\s]+|[,\s।.]+$/g, "");
+    if (
+      strippedTail.length >= 6 &&
+      /\b(?:flat|h\.?\s*no\.?|house|plot|apt|apartment|block|villa|room|shop|floor|sector|lane|street|road|nagar|colony|extension|[A-Z]-\d{1,4})\b/i.test(
+        strippedTail
+      )
+    ) {
+      line1 = strippedTail;
+    }
+  }
+
   return { line1, landmark, pincode };
 }
 
