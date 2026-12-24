@@ -1,0 +1,24 @@
+# Dependencies
+/node_modules
+
+# Next.js build
+/.next/
+/out/
+
+# Environment variables (NEVER commit secrets)
+.env
+.env.local
+.env.*.local
+
+# Logs & misc
+*.log
+.DS_Store
+.vercel
+
+# Local hackathon reference assets (not part of app source)
+/1797841775583-dellivery_pack_v1.1/
+/problem-statement.jpg
+
+# Generated local artifacts
+*.tsbuildinfo
+next-env.d.ts
