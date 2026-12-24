@@ -187,28 +187,54 @@ export async function callStructuredLlm(params: {
   preferredProvider?: "gemini" | "groq";
 }): Promise<LlmCallResult> {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  const geminiModel = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
   const groqKey = process.env.GROQ_API_KEY?.trim();
-  const groqModel = process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
 
-  const order: Array<"gemini" | "groq"> =
-    params.preferredProvider === "groq" ? ["groq", "gemini"] : ["gemini", "groq"];
+  // Live benchmark (2026-12-24): Groq qwen3.8-27b responded in ~138ms and gpt-oss-120b in ~276ms,
+  // while gemini-3.5-flash-lite took ~3.3s and gemini-flash-latest spiked 503.
+  // Defaulting to Groq primary -> Gemini fallback gives fast eval responses + cross-provider resilience.
+  const groqCandidates = [
+    ...new Set(
+      [
+        process.env.GROQ_MODEL?.trim(),
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+      ].filter((m): m is string => Boolean(m))
+    ),
+  ];
+
+  const geminiCandidates = [
+    ...new Set(
+      [
+        process.env.GEMINI_MODEL?.trim(),
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+      ].filter((m): m is string => Boolean(m))
+    ),
+  ];
+
+  const order: Array<"groq" | "gemini"> =
+    params.preferredProvider === "gemini" ? ["gemini", "groq"] : ["groq", "gemini"];
 
   const errors: string[] = [];
 
   for (const provider of order) {
-    if (provider === "gemini" && geminiKey) {
-      try {
-        return await callGemini(params.systemPrompt, params.userPrompt, geminiKey, geminiModel);
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : String(err));
+    if (provider === "groq" && groqKey) {
+      for (const model of groqCandidates) {
+        try {
+          return await callGroq(params.systemPrompt, params.userPrompt, groqKey, model);
+        } catch (err) {
+          errors.push(`groq:${model} -> ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
-    if (provider === "groq" && groqKey) {
-      try {
-        return await callGroq(params.systemPrompt, params.userPrompt, groqKey, groqModel);
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : String(err));
+    if (provider === "gemini" && geminiKey) {
+      for (const model of geminiCandidates) {
+        try {
+          return await callGemini(params.systemPrompt, params.userPrompt, geminiKey, model);
+        } catch (err) {
+          errors.push(`gemini:${model} -> ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
   }

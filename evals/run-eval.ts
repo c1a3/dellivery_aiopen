@@ -64,6 +64,7 @@ function makeOfflineMockTms(mustReject?: string | null) {
 async function main() {
   const limitRaw = parseArg("--limit");
   const limit = limitRaw ? Number(limitRaw) : undefined;
+  const delayMs = Number(parseArg("--delay") || "0");
   const shouldPersist = process.argv.includes("--persist");
   const filePath = path.join(process.cwd(), "evals", "sample_conversations.jsonl");
 
@@ -79,6 +80,7 @@ async function main() {
 
   const byAction: Record<string, { total: number; passed: number }> = {};
   const byLanguage: Record<string, { total: number; passed: number }> = {};
+  const providersUsed: Record<string, number> = {};
   const failures: Array<{ id: string; gold: string; got: string; note: string }> = [];
 
   let passed = 0;
@@ -133,7 +135,10 @@ async function main() {
       continue;
     }
 
+    let lastReattempt: { dayOffset: number; slot: string } | null = null;
+    let lastAddress: { line1: string; landmark: string; pincode: string } | null = null;
     for (const turnText of c.customer_turns) {
+      const prevPending = pendingAction;
       const res = await processCustomerTurn({
         shipment,
         conversation: {
@@ -153,12 +158,26 @@ async function main() {
 
       history.push({ sender: "customer", text: turnText });
       for (const r of res.replies) history.push({ sender: "agent", text: r });
+      if (res.nextOutcomeAction === "reattempt" && prevPending?.type === "reattempt") {
+        lastReattempt = { dayOffset: prevPending.dayOffset, slot: prevPending.slot };
+      }
+      if (res.nextOutcomeAction === "address_update" && prevPending?.type === "address_update") {
+        lastAddress = {
+          line1: prevPending.line1,
+          landmark: prevPending.landmark,
+          pincode: prevPending.pincode,
+        };
+      }
       state = res.nextState;
       outcomeAction = res.nextOutcomeAction;
       pendingAction = res.nextPendingAction;
       language = res.nextLanguage;
       totalCostInr += res.estimatedCostInr;
+      providersUsed[res.provider] = (providersUsed[res.provider] ?? 0) + 1;
       caseEvents = caseEvents.concat(res.timelineEvents.map((e) => e.eventType));
+      if (delayMs > 0 && (res.provider === "groq" || res.provider === "gemini" || res.provider === "fallback")) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
       if (
         c.gold.must_reject_pincode &&
         res.timelineEvents.some((e) => e.eventType === "pincode_rejected")
@@ -171,11 +190,19 @@ async function main() {
     let ok = false;
     let note = "";
     if (goldAction === "reattempt") {
-      ok = outcomeAction === "reattempt";
-      note = `got=${outcomeAction}`;
+      ok =
+        outcomeAction === "reattempt" &&
+        lastReattempt?.dayOffset === c.gold.day_offset &&
+        lastReattempt?.slot === c.gold.slot;
+      note = `got=${outcomeAction}, slot=${JSON.stringify(lastReattempt)}, want=${c.gold.day_offset}/${c.gold.slot}`;
     } else if (goldAction === "address_update") {
-      ok = outcomeAction === "address_update" && rejectedExpectedPin;
-      note = `got=${outcomeAction}, rejectedPin=${rejectedExpectedPin}`;
+      ok =
+        outcomeAction === "address_update" &&
+        rejectedExpectedPin &&
+        lastAddress?.line1 === c.gold.line1 &&
+        lastAddress?.landmark === c.gold.landmark &&
+        lastAddress?.pincode === c.gold.pincode;
+      note = `got=${outcomeAction}, rejectedPin=${rejectedExpectedPin}, addr=${JSON.stringify(lastAddress)}`;
     } else if (goldAction === "prepaid") {
       ok = outcomeAction === "prepaid";
     } else if (goldAction === "rto") {
@@ -229,6 +256,7 @@ async function main() {
     estimatedTotalProductionCostPerRescuedInr: Number((costPerRescuedInr + 0.14).toFixed(4)),
     byAction,
     byLanguage,
+    providersUsed,
     failures: failures.slice(0, 25),
   };
 

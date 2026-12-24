@@ -1,0 +1,92 @@
+{
+  "totalCases": 300,
+  "passedCases": 297,
+  "accuracyPct": 99,
+  "rescuedCount": 180,
+  "totalCostInr": 13.4966,
+  "costPerRescuedInr": 0.075,
+  "estimatedWhatsAppUtilityCostPerConvInr": 0.14,
+  "estimatedTotalProductionCostPerRescuedInr": 0.215,
+  "byAction": {
+    "address_update": {
+      "total": 55,
+      "passed": 55
+    },
+    "reattempt": {
+      "total": 97,
+      "passed": 94
+    },
+    "no_reply": {
+      "total": 21,
+      "passed": 21
+    },
+    "rto": {
+      "total": 26,
+      "passed": 26
+    },
+    "opt_out": {
+      "total": 15,
+      "passed": 15
+    },
+    "close_politely": {
+      "total": 20,
+      "passed": 20
+    },
+    "prepaid": {
+      "total": 31,
+      "passed": 31
+    },
+    "redirect": {
+      "total": 18,
+      "passed": 18
+    },
+    "no_promise": {
+      "total": 17,
+      "passed": 17
+    }
+  },
+  "byLanguage": {
+    "en": {
+      "total": 94,
+      "passed": 94
+    },
+    "hinglish": {
+      "total": 88,
+      "passed": 85
+    },
+    "hi": {
+      "total": 69,
+      "passed": 69
+    },
+    "ta": {
+      "total": 49,
+      "passed": 49
+    }
+  },
+  "providersUsed": {
+    "groq": 220,
+    "deterministic": 232,
+    "gemini": 44,
+    "fallback": 3
+  },
+  "failures": [
+    {
+      "id": "CONV061",
+      "gold": "reattempt",
+      "got": "HANDOFF",
+      "note": "got=null, slot=null, want=1/afternoon"
+    },
+    {
+      "id": "CONV120",
+      "gold": "reattempt",
+      "got": "HANDOFF",
+      "note": "got=null, slot=null, want=2/afternoon"
+    },
+    {
+      "id": "CONV131",
+      "gold": "reattempt",
+      "got": "HANDOFF",
+      "note": "got=null, slot=null, want=2/afternoon"
+    }
+  ]
+}
