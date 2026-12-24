@@ -137,6 +137,12 @@ export function buildOpeningMessage(shipment: ShipmentSnapshot): {
         text: `नमस्ते! आपके ${shipment.brand} ऑर्डर (${amount}) की डिलीवरी लेने से मना किया गया। क्या आप दोबारा डिलीवरी चाहते हैं या इसे वापस (RTO) कर दें? (STOP लिखकर बंद करें)`,
       };
     }
+    if (reason === "FUTURE_DELIVERY_REQUESTED") {
+      return {
+        language,
+        text: `नमस्ते! हमारे डिलीवरी पार्टनर के अनुसार आपने अपने ${shipment.brand} COD ऑर्डर (${amount}) की डिलीवरी बाद में कराने का अनुरोध किया था। कृपया अपनी पसंदीदा तारीख़ और समय बताएं (आज से 3 दिन के भीतर, रविवार को छोड़कर — सुबह/दोपहर/शाम)। (STOP लिखकर बंद करें)`,
+      };
+    }
     return {
       language,
       text: `नमस्ते! आपके ${shipment.brand} COD ऑर्डर (${amount}) की डिलीवरी आज पूरी नहीं हो पाई। आप कब डिलीवरी लेना चाहेंगे (आज से 3 दिन के भीतर, रविवार को छोड़कर — सुबह/दोपहर/शाम)? (STOP लिखकर बंद करें)`,
@@ -160,6 +166,12 @@ export function buildOpeningMessage(shipment: ShipmentSnapshot): {
       return {
         language,
         text: `வணக்கம்! உங்கள் ${shipment.brand} ஆர்டர் (${amount}) டெலிவரியில் நிராகரிக்கப்பட்டுள்ளது. மீண்டும் டெலிவரி செய்யலாமா அல்லது திருப்பி அனுப்ப (RTO) உறுதிப்படுத்தலாமா? (நிறுத்த STOP என அனுப்பவும்)`,
+      };
+    }
+    if (reason === "FUTURE_DELIVERY_REQUESTED") {
+      return {
+        language,
+        text: `வணக்கம்! உங்கள் ${shipment.brand} COD ஆர்டர் (${amount}) பின்னர் டெலிவரி செய்யக் கேட்டிருந்தீர்கள். எந்தத் தேதியும் நேரமும் வசதியாக இருக்கும் (இன்று முதல் 3 நாட்களுக்குள், ஞாயிறு தவிர — காலை/மதியம்/மாலை)? (நிறுத்த STOP என அனுப்பவும்)`,
       };
     }
     return {
@@ -187,6 +199,12 @@ export function buildOpeningMessage(shipment: ShipmentSnapshot): {
         text: `Hi! Aapke ${shipment.brand} order (${amount}) ki delivery refuse hui thi. Kya aap re-attempt chahte hain ya return (RTO) confirm kar dein? (STOP to opt out)`,
       };
     }
+    if (reason === "FUTURE_DELIVERY_REQUESTED") {
+      return {
+        language,
+        text: `Hi! Aapne apne ${shipment.brand} COD order (${amount}) ko baad mein deliver karne ko kaha tha. Kaunsa slot theek rahega (aaj se 3 din ke andar, Sunday chhod kar — subah/dopahar/shaam)? (STOP to opt out)`,
+      };
+    }
     return {
       language,
       text: `Hi! Aapke ${shipment.brand} COD order (${amount}) ki delivery miss ho gayi. Aap kab delivery chahenge (aaj se 3 din ke andar, Sunday chhod kar — subah/dopahar/shaam)? (STOP to opt out)`,
@@ -209,6 +227,12 @@ export function buildOpeningMessage(shipment: ShipmentSnapshot): {
     return {
       language,
       text: `Hi, your ${shipment.brand} order (${amount}) was marked refused on delivery. Would you like us to try again in a new slot, or confirm a return (RTO)? Reply STOP to opt out.`,
+    };
+  }
+  if (reason === "FUTURE_DELIVERY_REQUESTED") {
+    return {
+      language,
+      text: `Hi, our courier noted you requested a later delivery for your ${shipment.brand} COD order (${amount}). Which slot works best (today to 3 days ahead, no Sundays — morning, afternoon, or evening)? Reply STOP to opt out.`,
     };
   }
   return {
