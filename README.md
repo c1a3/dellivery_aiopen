@@ -18,7 +18,20 @@ One Next.js (App Router, TypeScript) application backed by **Neon Postgres** (Dr
 - **Idempotent TMS write-backs (`src/lib/tms.ts`)** — Every write persists a deterministic `Idempotency-Key` (`sha256(awb:ndr_id:action:canonical_payload)`) in Postgres `tms_writes` *before* sending the HTTP request. If the TMS drops the response after succeeding, retries reuse the exact same key (zero double re-attempts).
 - **Rate limiting, backoff & pagination** — Per-`tms_api_key` sliding-window limiter (28 RPM headroom below the 30 RPM cap), `429` honoring `Retry-After`, exponential backoff + jitter on 5xx/timeouts, and full `next_page` pagination.
 - **Two-way PII masking & safety (`src/lib/pii.ts`, `src/lib/safety.ts`)** — Phone numbers, emails, names, and street addresses are redacted into placeholders *before* third-party LLM calls and structured logs. Deterministic code enforces `STOP` opt-out (instant TMS call + permanent send lock), IST date window (`today` to `+3 days`, **no Sundays**), 6-digit Indian pincode validation + `GET /v1/pincodes/{pincode}` cache, and an output discount/refund promise blocker.
-- **Dual LLM fallback (`src/lib/llm.ts`)** — Gemini Flash primary with automatic Groq fallback and strict Zod JSON validation.
+- **Dual LLM fallback (`src/lib/llm.ts`)** — Benchmarked live on Dec 24, 2026: Groq primary cascade (`qwen/qwen3.8-27b` ~138ms → `openai/gpt-oss-120b` ~276ms → `openai/gpt-oss-20b` ~211ms) with automatic cross-provider Gemini fallback (`gemini-3.5-flash-lite` ~3.3s → `gemini-3.1-flash-lite`) and strict Zod JSON validation.
+
+## Measured Results (300-Case Strict Live Eval)
+
+Run: `npm run eval -- --delay 400 --persist` (saved to Postgres `eval_runs` and `evals/latest-report.json`):
+
+| Metric | Result |
+| :--- | :--- |
+| Strict accuracy (`day_offset`, `slot`, `line1`, `landmark`, `pincode`, safety) | **297 / 300 (99.0%)** |
+| By language | EN `94/94` · HI `69/69` · TA `49/49` · Hinglish `85/88` |
+| By action | `address_update 55/55`, `prepaid 31/31`, `rto 26/26`, `no_reply 21/21`, `close_politely 20/20`, `redirect 18/18`, `no_promise 17/17`, `opt_out 15/15`, `reattempt 94/97` |
+| Providers used | `deterministic: 232` · `groq: 220` · `gemini: 44` (failover) · `fallback: 3` (only 3 misses, safely escalated to `HANDOFF`) |
+| Est. LLM cost / rescued shipment | **₹0.075** (₹0.215 incl. est. ₹0.14 WhatsApp utility fee vs **₹10.00** budget) |
+| Live TMS dropped-write idempotency test (`DLVS8F974495`) | Attempt 1 succeeded on TMS, response dropped, retry reused exact `Idempotency-Key` → **1 `REATTEMPT_SCHEDULED` event** |
 
 ## Local Setup
 
