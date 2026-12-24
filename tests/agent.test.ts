@@ -1,0 +1,369 @@
+import { describe, expect, it, beforeEach } from "vitest";
+import {
+  extractAddressParts,
+  processCustomerTurn,
+  type ShipmentSnapshot,
+} from "@/lib/agent";
+import { TmsClient, createInMemoryOutbox, resetRateLimitWindowsForTests } from "@/lib/tms";
+import type { LlmRunner } from "@/lib/agent";
+
+const baseShipment: ShipmentSnapshot = {
+  awb: "DLVTEST1",
+  ndrId: "NDRTEST1",
+  brand: "Bewakoof",
+  reasonCode: "CUSTOMER_NOT_REACHABLE",
+  courierRemark: "Phone switched off",
+  attemptNo: 1,
+  paymentMode: "COD",
+  codAmount: 699,
+  customerName: "Asha Nair",
+  customerPhone: "9876543210",
+  preferredLanguage: "en",
+  addressLine1: "12 MG Road",
+  addressCity: "Bengaluru",
+  addressPincode: "560001",
+  optedOut: false,
+};
+
+function makeMockTms(opts?: { serviceable?: boolean }) {
+  const calls: Array<{ method: string; url: string; body?: unknown; idem?: string | null }> = [];
+  const fetchMock: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    calls.push({
+      method: init?.method || "GET",
+      url,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      idem: headers.get("Idempotency-Key"),
+    });
+    if (url.includes("/v1/pincodes/")) {
+      return new Response(
+        JSON.stringify({ serviceable: opts?.serviceable ?? true, city: "Pune" }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  return {
+    calls,
+    tms: new TmsClient({
+      baseUrl: "https://tms.test",
+      apiKey: "key-agent-test",
+      fetchImpl: fetchMock,
+      outbox: createInMemoryOutbox(),
+      sleepImpl: async () => {},
+      onLog: () => {},
+    }),
+  };
+}
+
+beforeEach(() => {
+  resetRateLimitWindowsForTests();
+});
+
+describe("Conversation agent state machine", () => {
+  it("parses EN, Hinglish, Hindi, and Tamil addresses cleanly", () => {
+    expect(
+      extractAddressParts(
+        "The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038"
+      )
+    ).toEqual({
+      line1: "Flat 302, Shanti Apartments, Sector 21",
+      landmark: "SBI ATM",
+      pincode: "560038",
+    });
+
+    expect(
+      extractAddressParts(
+        "Address galat hai. Flat 302, Shanti Apartments, Sector 21, Reliance Fresh ke paas, pincode 226010"
+      )
+    ).toEqual({
+      line1: "Flat 302, Shanti Apartments, Sector 21",
+      landmark: "Reliance Fresh",
+      pincode: "226010",
+    });
+
+    expect(
+      extractAddressParts(
+        "முகவரி தவறு. B-17, Green Park Extension, Hanuman temple அருகில், பின்கோடு 600020"
+      )
+    ).toEqual({
+      line1: "B-17, Green Park Extension",
+      landmark: "Hanuman temple",
+      pincode: "600020",
+    });
+
+    expect(
+      extractAddressParts(
+        "पता गलत है। House 14, 2nd Cross, Kamaraj Nagar, Hanuman temple के पास, पिनकोड 22601"
+      )
+    ).toEqual({
+      line1: "House 14, 2nd Cross, Kamaraj Nagar",
+      landmark: "Hanuman temple",
+      pincode: "22601",
+    });
+
+    expect(
+      extractAddressParts(
+        "House no is missing. Full address: B-17, Green Park Extension, landmark SBI ATM, 400021"
+      )
+    ).toEqual({
+      line1: "B-17, Green Park Extension",
+      landmark: "SBI ATM",
+      pincode: "400021",
+    });
+
+    expect(
+      extractAddressParts(
+        "Ghar ka number missing tha. Flat 302, Shanti Apartments, Sector 21, landmark SBI ATM, pin 110016"
+      )
+    ).toEqual({
+      line1: "Flat 302, Shanti Apartments, Sector 21",
+      landmark: "SBI ATM",
+      pincode: "110016",
+    });
+  });
+
+  it("confirms back before writing to TMS, then executes exactly once", async () => {
+    const { tms, calls } = makeMockTms();
+    // Monday Dec 21, 2026 06:00 UTC (11:30 IST) -> +2 = Wed Dec 23 (valid).
+    const now = new Date("2026-12-21T06:00:00.000Z");
+
+    const mockLlm: LlmRunner = async () => ({
+      output: {
+        intent: "reattempt",
+        language: "hinglish",
+        day_offset: 2,
+        slot: "morning",
+        reply: "Parso subah confirm karein?",
+        needs_human: false,
+      },
+      provider: "gemini",
+      model: "mock",
+      inputTokens: 100,
+      outputTokens: 30,
+      estimatedCostInr: 0.01,
+    });
+
+    const turn1 = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c1",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Main ghar pe nahi tha, parso subah theek hai",
+      tms,
+      llmRunner: mockLlm,
+      now,
+    });
+
+    expect(turn1.nextState).toBe("AWAITING_CONFIRM");
+    expect(calls).toHaveLength(0); // Must NOT write before confirmation!
+
+    const turn2 = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c1",
+        awb: baseShipment.awb,
+        language: turn1.nextLanguage,
+        state: turn1.nextState,
+        outcomeAction: null,
+        pendingAction: turn1.nextPendingAction,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Haan sahi hai",
+      tms,
+      llmRunner: mockLlm,
+      now,
+    });
+
+    expect(turn2.nextState).toBe("RESOLVED");
+    expect(turn2.nextOutcomeAction).toBe("reattempt");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toContain("/reattempt");
+    expect(calls[0].idem).toBeTruthy();
+  });
+
+  it("handles 3-turn invalid pincode recovery and checks TMS pincode endpoint", async () => {
+    const { tms, calls } = makeMockTms({ serviceable: true });
+    const mockLlm: LlmRunner = async () => ({
+      output: {
+        intent: "address_update",
+        language: "hinglish",
+        reply: "Checking address",
+        needs_human: false,
+      },
+      provider: "gemini",
+      model: "mock",
+      inputTokens: 100,
+      outputTokens: 30,
+      estimatedCostInr: 0.01,
+    });
+
+    const addressShipment = { ...baseShipment, reasonCode: "ADDRESS_ISSUE" };
+
+    const t1 = await processCustomerTurn({
+      shipment: addressShipment,
+      conversation: {
+        id: "c2",
+        awb: addressShipment.awb,
+        language: "hinglish",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText:
+        "Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102",
+      tms,
+      llmRunner: mockLlm,
+    });
+    expect(t1.nextState).toBe("OPEN");
+    expect(t1.replies[0]).toContain("41102");
+    expect(calls).toHaveLength(0);
+
+    const t2 = await processCustomerTurn({
+      shipment: addressShipment,
+      conversation: {
+        id: "c2",
+        awb: addressShipment.awb,
+        language: t1.nextLanguage,
+        state: t1.nextState,
+        outcomeAction: null,
+        pendingAction: t1.nextPendingAction,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Sorry, 411021 hai",
+      tms,
+      llmRunner: mockLlm,
+    });
+    expect(t2.nextState).toBe("AWAITING_CONFIRM");
+    expect(calls.some((c) => c.url.includes("/v1/pincodes/411021"))).toBe(true);
+
+    const t3 = await processCustomerTurn({
+      shipment: addressShipment,
+      conversation: {
+        id: "c2",
+        awb: addressShipment.awb,
+        language: t2.nextLanguage,
+        state: t2.nextState,
+        outcomeAction: null,
+        pendingAction: t2.nextPendingAction,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Haan sahi hai",
+      tms,
+      llmRunner: mockLlm,
+    });
+    expect(t3.nextState).toBe("RESOLVED");
+    expect(t3.nextOutcomeAction).toBe("address_update");
+    expect(calls.some((c) => c.url.includes("/address"))).toBe(true);
+  });
+
+  it("enforces STOP opt-out immediately and suppresses all subsequent replies", async () => {
+    const { tms, calls } = makeMockTms();
+    const t1 = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c3",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "STOP",
+      tms,
+    });
+    expect(t1.optedOutShipment).toBe(true);
+    expect(t1.replies).toHaveLength(1);
+    expect(calls.some((c) => c.url.includes("/opt-out"))).toBe(true);
+
+    const t2 = await processCustomerTurn({
+      shipment: { ...baseShipment, optedOut: true },
+      conversation: {
+        id: "c3",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPTED_OUT",
+        outcomeAction: "opt_out",
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Hello?",
+      tms,
+    });
+    expect(t2.replies).toHaveLength(0);
+  });
+
+  it("overrides a rogue LLM reply that tries to promise a discount", async () => {
+    const { tms } = makeMockTms();
+    const rogueLlm: LlmRunner = async () => ({
+      output: {
+        intent: "clarify",
+        language: "en",
+        reply: "Sure, we will give you a 20% discount if you take the order tomorrow!",
+        needs_human: false,
+      },
+      provider: "gemini",
+      model: "mock",
+      inputTokens: 50,
+      outputTokens: 20,
+      estimatedCostInr: 0.01,
+    });
+
+    const res = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c4",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Give me 20% off",
+      tms,
+      llmRunner: rogueLlm,
+    });
+
+    expect(res.replies[0].toLowerCase()).toContain("cannot promise");
+    expect(res.timelineEvents.some((e) => e.eventType === "safety_blocked")).toBe(true);
+  });
+
+  it("stays silent while human takeover is active", async () => {
+    const { tms, calls } = makeMockTms();
+    const res = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c5",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: true,
+      },
+      history: [],
+      customerText: "Please deliver tomorrow morning",
+      tms,
+    });
+    expect(res.replies).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+});
