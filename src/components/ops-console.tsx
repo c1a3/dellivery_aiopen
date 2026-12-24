@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { RefreshCw, Plus, Bell, Search, ArrowRight, AlertCircle } from "lucide-react";
 import { AppShell } from "./app-shell";
+import { DEFAULT_BRAND_POLICIES } from "@/lib/brands";
 
 interface ConversationRow {
   id: string;
@@ -77,6 +78,7 @@ export function OpsConsole() {
 
   const [stateFilter, setStateFilter] = useState("all");
   const [reasonFilter, setReasonFilter] = useState("all");
+  const [brandFilter, setBrandFilter] = useState("all");
   const [langFilter, setLangFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -91,6 +93,7 @@ export function OpsConsole() {
       const qs = new URLSearchParams();
       if (stateFilter !== "all") qs.set("state", stateFilter);
       if (reasonFilter !== "all") qs.set("reason", reasonFilter);
+      if (brandFilter !== "all") qs.set("brand", brandFilter);
       if (langFilter !== "all") qs.set("language", langFilter);
       if (sourceFilter !== "all") qs.set("source", sourceFilter);
       if (search.trim()) qs.set("q", search.trim());
@@ -118,7 +121,7 @@ export function OpsConsole() {
     } finally {
       setLoading(false);
     }
-  }, [stateFilter, reasonFilter, langFilter, sourceFilter, search]);
+  }, [stateFilter, reasonFilter, brandFilter, langFilter, sourceFilter, search]);
 
   useEffect(() => {
     void loadData();
@@ -369,6 +372,19 @@ export function OpsConsole() {
             <option value="FUTURE_DELIVERY_REQUESTED">Future slot</option>
             <option value="COD_NOT_READY">COD not ready</option>
             <option value="CUSTOMER_REFUSED">Refused</option>
+          </select>
+
+          <select
+            value={brandFilter}
+            onChange={(e) => setBrandFilter(e.target.value)}
+            className="text-xs border border-[#d0d5dd] rounded px-2.5 py-1.5 bg-white text-[#344054]"
+          >
+            <option value="all">All brands</option>
+            {DEFAULT_BRAND_POLICIES.map((b) => (
+              <option key={b.brand} value={b.brand}>
+                {b.brand}
+              </option>
+            ))}
           </select>
 
           <select

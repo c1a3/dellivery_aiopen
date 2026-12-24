@@ -108,6 +108,7 @@ export function ConversationWorkspace({ id }: { id: string }) {
   const firstValid = candidateDates.find((d) => d.valid)?.isoDate ?? "";
   const [manualDate, setManualDate] = useState(firstValid);
   const [manualSlot, setManualSlot] = useState<"morning" | "afternoon" | "evening">("morning");
+  const [pincodeStatus, setPincodeStatus] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -430,7 +431,39 @@ export function ConversationWorkspace({ id }: { id: string }) {
               <Row label="Courier remark" value={shipment.courierRemark || "—"} />
               <Row label="Outcome" value={conversation.outcomeAction || "pending"} mono />
               <Row label="Payment" value={shipment.paymentMode} />
-              <Row label="Pincode" value={shipment.addressPincode} mono />
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[#667085] shrink-0">Pincode</dt>
+                <dd className="flex items-center gap-1.5">
+                  <span className="font-mono-data text-[#101828]">{shipment.addressPincode}</span>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={async () => {
+                      setBusy("pincode");
+                      try {
+                        const res = await fetch(`/api/pincodes/${shipment.addressPincode}`);
+                        const json = (await res.json()) as { serviceable?: boolean; error?: string };
+                        if (!res.ok) throw new Error(json.error || "Check failed");
+                        setPincodeStatus(json.serviceable ? "Serviceable" : "Not serviceable");
+                      } catch {
+                        setPincodeStatus("Error");
+                      } finally {
+                        setBusy(null);
+                      }
+                    }}
+                    className="text-[10px] px-1.5 py-0.5 border border-[#d0d5dd] rounded bg-[#f9fafb] text-[#344054] hover:bg-[#f0f4f8] disabled:opacity-50"
+                  >
+                    {busy === "pincode" ? "..." : "Check"}
+                  </button>
+                </dd>
+              </div>
+              {pincodeStatus ? (
+                <Row
+                  label="TMS lookup"
+                  value={pincodeStatus}
+                  warn={pincodeStatus !== "Serviceable"}
+                />
+              ) : null}
               <Row
                 label="Tokens"
                 value={`${conversation.totalInputTokens} in / ${conversation.totalOutputTokens} out`}
