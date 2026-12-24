@@ -217,26 +217,43 @@ export async function callStructuredLlm(params: {
     params.preferredProvider === "gemini" ? ["gemini", "groq"] : ["groq", "gemini"];
 
   const errors: string[] = [];
+  const maxPasses = 2;
 
-  for (const provider of order) {
-    if (provider === "groq" && groqKey) {
-      for (const model of groqCandidates) {
-        try {
-          return await callGroq(params.systemPrompt, params.userPrompt, groqKey, model);
-        } catch (err) {
-          errors.push(`groq:${model} -> ${err instanceof Error ? err.message : String(err)}`);
+  for (let pass = 1; pass <= maxPasses; pass++) {
+    let sawTransient = false;
+
+    for (const provider of order) {
+      if (provider === "groq" && groqKey) {
+        for (const model of groqCandidates) {
+          try {
+            return await callGroq(params.systemPrompt, params.userPrompt, groqKey, model);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            errors.push(`pass${pass} groq:${model} -> ${msg}`);
+            // Groq rate limits are org-wide; jump straight to Gemini instead of burning more 429s.
+            if (/HTTP 429/.test(msg)) {
+              sawTransient = true;
+              break;
+            }
+            if (/HTTP 5\d\d|aborted|timeout/i.test(msg)) sawTransient = true;
+          }
+        }
+      }
+      if (provider === "gemini" && geminiKey) {
+        for (const model of geminiCandidates) {
+          try {
+            return await callGemini(params.systemPrompt, params.userPrompt, geminiKey, model);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            errors.push(`pass${pass} gemini:${model} -> ${msg}`);
+            if (/HTTP 429|HTTP 5\d\d|aborted|timeout/i.test(msg)) sawTransient = true;
+          }
         }
       }
     }
-    if (provider === "gemini" && geminiKey) {
-      for (const model of geminiCandidates) {
-        try {
-          return await callGemini(params.systemPrompt, params.userPrompt, geminiKey, model);
-        } catch (err) {
-          errors.push(`gemini:${model} -> ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-    }
+
+    if (!sawTransient || pass === maxPasses) break;
+    await new Promise((resolve) => setTimeout(resolve, 900));
   }
 
   return {
