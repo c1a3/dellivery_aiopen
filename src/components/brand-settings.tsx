@@ -75,7 +75,7 @@ export function BrandSettings() {
   return (
     <AppShell
       title="Brand Policies & Evaluation Harness"
-      subtitle="Per-brand tone, allowed actions, and languages (G2), plus measured accuracy and ₹ unit cost on the 300-conversation pack (G1)."
+      subtitle="Per-brand tone, allowed actions, and languages, plus measured accuracy and ₹ unit cost on the 300-conversation benchmark."
     >
       {statusMsg ? (
         <div className="mb-4 px-3.5 py-2 rounded border border-[#cbd5e1] bg-[#f0f4f8] text-xs text-[#1e3a5f]">
@@ -138,7 +138,7 @@ export function BrandSettings() {
 
       <section className="bg-white border border-[#e4e7ec] rounded-md overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#e4e7ec]">
-          <h2 className="text-sm font-semibold text-[#101828]">Per-Brand Configuration (G2)</h2>
+          <h2 className="text-sm font-semibold text-[#101828]">Per-Brand Configuration</h2>
           <p className="text-xs text-[#667085] mt-0.5">
             One codebase governs all 10 D2C brands without forking prompts.
           </p>
@@ -159,7 +159,7 @@ export function BrandSettings() {
             <tbody className="divide-y divide-[#e4e7ec]">
               {brands.map((b, idx) => (
                 <tr key={b.brand}>
-                  <td className="py-2.5 px-4 font-medium text-[#101828]">{b.brand}</td>
+                  <td className="py-2.5 px-4 font-medium text-[#101828] whitespace-nowrap">{b.brand}</td>
                   <td className="py-2.5 px-3">
                     <select
                       value={b.tone}
@@ -195,7 +195,7 @@ export function BrandSettings() {
                       className="w-16 text-xs font-mono-data border border-[#d0d5dd] rounded px-2 py-1"
                     />
                   </td>
-                  <td className="py-2.5 px-3 font-mono-data text-[11px] text-[#475467]">
+                  <td className="py-2.5 px-3 font-mono-data text-[11px] text-[#475467] whitespace-nowrap">
                     {b.languages.join(", ")}
                   </td>
                   <td className="py-2.5 px-4 text-right">

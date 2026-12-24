@@ -2,6 +2,8 @@
 
 Multilingual AI rescue agent, idempotent TMS integration, and operations console for failed cash-on-delivery (COD) shipments. Built for the **India AI Open — Forward Deployed Engineer (Build)** challenge.
 
+**Live demo:** https://delliveryaiopen.vercel.app/
+
 ## Architecture
 
 One Next.js (App Router, TypeScript) application backed by **Neon Postgres** (Drizzle ORM), deployed on **Vercel**:

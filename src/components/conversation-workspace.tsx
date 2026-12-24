@@ -487,7 +487,7 @@ export function ConversationWorkspace({ id }: { id: string }) {
               >
                 {candidateDates.map((d) => (
                   <option key={d.isoDate} value={d.isoDate} disabled={!d.valid}>
-                    {d.isoDate} ({d.weekday}){d.isSunday ? " - Sun" : ""}
+                    {d.isoDate} ({d.weekday}){d.isSunday ? " — unavailable" : ""}
                   </option>
                 ))}
               </select>
@@ -619,27 +619,29 @@ export function ConversationWorkspace({ id }: { id: string }) {
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[#667085] mb-3">
               Per-Shipment Event Timeline
             </h2>
-            <ol className="space-y-3 border-l border-[#e4e7ec] pl-3.5 max-h-[420px] overflow-y-auto">
-              {timeline.map((evt) => (
-                <li key={evt.id} className="relative text-xs">
-                  <span className="w-2 h-2 rounded-full bg-[#1e3a5f] absolute -left-[18px] top-1.5" />
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-data text-[10px] font-medium text-[#1e3a5f]">
-                      {evt.eventType}
-                    </span>
-                    <span className="inline-flex items-center gap-0.5 text-[10px] text-[#667085] font-mono-data shrink-0">
-                      <Clock className="w-2.5 h-2.5" />
-                      {new Date(evt.createdAt).toLocaleTimeString("en-IN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#344054] mt-0.5">{evt.summary}</p>
-                </li>
-              ))}
-            </ol>
+            <div className="max-h-[420px] overflow-y-auto pr-1">
+              <ol className="space-y-3 border-l border-[#e4e7ec] ml-2 pl-4">
+                {timeline.map((evt) => (
+                  <li key={evt.id} className="relative text-xs">
+                    <span className="w-2 h-2 rounded-full bg-[#1e3a5f] absolute -left-[20.5px] top-1.5 ring-2 ring-white" />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-data text-[10px] font-medium text-[#1e3a5f]">
+                        {evt.eventType}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#667085] font-mono-data shrink-0">
+                        <Clock className="w-2.5 h-2.5" />
+                        {new Date(evt.createdAt).toLocaleTimeString("en-IN", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#344054] mt-0.5">{evt.summary}</p>
+                  </li>
+                ))}
+              </ol>
+            </div>
           </div>
         </section>
       </div>

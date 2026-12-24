@@ -247,6 +247,7 @@ describe("Conversation agent state machine", () => {
       llmRunner: mockLlm,
     });
     expect(t2.nextState).toBe("AWAITING_CONFIRM");
+    expect(t2.maskedReplies[0]).not.toContain("Flat 302");
     expect(calls.some((c) => c.url.includes("/v1/pincodes/411021"))).toBe(true);
 
     const t3 = await processCustomerTurn({

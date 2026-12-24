@@ -757,7 +757,10 @@ export async function processCustomerTurn(params: {
       const confirmReply = formatConfirmation(complete, detectedLang);
       return {
         replies: [confirmReply],
-        maskedReplies: [maskPii(confirmReply, knownPii, maskedIncoming.tokens).masked],
+        maskedReplies: [
+          maskPii(confirmReply, { ...knownPii, addressLine1: mergedLine1 }, maskedIncoming.tokens)
+            .masked,
+        ],
         maskedCustomerText: maskedIncoming.masked,
         nextLanguage: detectedLang,
         nextState: "AWAITING_CONFIRM",
@@ -1080,9 +1083,14 @@ export async function processCustomerTurn(params: {
     finalReply = getSafePolicyReply("no_promise", activeLang, shipment.brand);
   }
 
+  const replyPiiContext =
+    nextPendingAction?.type === "address_update"
+      ? { ...knownPii, addressLine1: nextPendingAction.line1 }
+      : knownPii;
+
   return {
     replies: [finalReply],
-    maskedReplies: [maskPii(finalReply, knownPii, rollingTokens).masked],
+    maskedReplies: [maskPii(finalReply, replyPiiContext, rollingTokens).masked],
     maskedCustomerText: latestMasked.masked,
     nextLanguage: activeLang,
     nextState,
