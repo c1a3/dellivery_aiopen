@@ -1,4 +1,6 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config({ path: ".env.local" });
+dotenv.config();
 import { ensureBrandDefaults, syncOpenNdrsFromTms } from "../src/lib/service";
 
 async function main() {
