@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutList, SlidersHorizontal, PackageCheck } from "lucide-react";
+import { LayoutList, SlidersHorizontal } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "NDR Queue", icon: LayoutList },
@@ -28,17 +28,13 @@ export function AppShell({
         <div className="max-w-[1440px] mx-auto h-full px-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6 min-w-0">
             <Link href="/" className="flex items-center gap-2.5 shrink-0">
-              <div className="w-7 h-7 rounded bg-[#1e3a5f] flex items-center justify-center text-white">
-                <PackageCheck className="w-4 h-4" />
-              </div>
-              <div className="leading-tight">
-                <span className="text-sm font-semibold tracking-tight text-[#101828]">
-                  Dellivery
-                </span>
-                <span className="text-sm font-normal text-[#667085] ml-1.5">
-                  NDR Desk
-                </span>
-              </div>
+              <span className="text-[15px] font-semibold tracking-tight text-[#101828]">
+                Dellivery
+              </span>
+              <span className="h-3.5 w-px bg-[#d0d5dd]" aria-hidden="true" />
+              <span className="font-mono-data text-[10px] font-medium tracking-wider uppercase text-[#475467]">
+                NDR Desk
+              </span>
             </Link>
 
             <nav className="flex items-center gap-1">
@@ -67,7 +63,7 @@ export function AppShell({
           </div>
 
           <div className="text-[11px] font-mono-data text-[#667085] hidden sm:block">
-            IST (UTC+5:30) · Pilot v1.1
+            IST (UTC+5:30) · v0.1.0
           </div>
         </div>
       </header>
