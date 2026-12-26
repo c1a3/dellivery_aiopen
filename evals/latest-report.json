@@ -6,7 +6,7 @@
   "totalCostInr": 13.4966,
   "costPerRescuedInr": 0.075,
   "estimatedWhatsAppUtilityCostPerConvInr": 0.14,
-  "estimatedTotalProductionCostPerRescuedInr": 0.215,
+  "estimatedTotalProductionCostPerRescuedInr": 0.3083,
   "byAction": {
     "address_update": {
       "total": 55,

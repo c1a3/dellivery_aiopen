@@ -1,65 +1,87 @@
-# Dellivery NDR Rescue
+# Dellivery NDR Desk
 
-Multilingual AI rescue agent, idempotent TMS integration, and operations console for failed cash-on-delivery (COD) shipments. Built for the **India AI Open — Forward Deployed Engineer (Build)** challenge.
+Rescues failed cash-on-delivery (COD) orders over a WhatsApp-style web chat, writes confirmed outcomes back to Dellivery's TMS sandbox without double-booking, and gives the ops desk a live queue with takeover and event timelines.
 
-**Live demo:** https://delliveryaiopen.vercel.app/
+Live app: https://delliveryaiopen.vercel.app/
 
 ## Architecture
 
-One Next.js (App Router, TypeScript) application backed by **Neon Postgres** (Drizzle ORM), deployed on **Vercel**:
+Single Next.js (App Router, TypeScript) app backed by Neon Postgres (Drizzle ORM) on Vercel.
 
-- **Ops Console (`/`)** — Live KPI strip (Contacted, Resolved, Rescued %, Needs Human, Median TTR, Est. ₹ Cost/Rescued), filterable NDR queue, `Sync TMS`, `Run Reminders`, and `New Test NDR` controls.
-- **Conversation Workspace (`/conversations/[id]`)** — Embedded WhatsApp-style customer chat simulator (EN / Hinglish / Hindi / Tamil), Human Takeover toggle, PII-masked audit view, manual TMS action panel (with IST Sunday blocking), in-browser voice rescue script (pilot demo), idempotent TMS Write Outbox, and append-only event timeline.
-- **Brands & Evals (`/settings`)** — Per-brand tone, allowed actions, prepaid toggle, and language policy editor (**G2**), plus **G1** 300-conversation eval harness results.
-- **Automated Test Hooks** (gated by `ENABLE_EVAL_HOOKS=true`):
-  - `POST /api/eval/conversations` with `{ "awb", "tms_api_key" }` → `{ "conversation_id", "messages": [{ "text" }] }`
-  - `POST /api/eval/conversations/{id}/messages` with `{ "text" }` → `{ "messages": [{ "text" }] }` (responds only after TMS write-back completes)
+```text
+TMS sandbox (30 RPM/key, 5xx, dropped write responses)
+   |  GET /v1/ndr (paginated) + POST /api/webhooks/tms
+   v
+src/lib/tms.ts      per-key limiter (28 RPM), 429 Retry-After, backoff,
+                    7-day pincode cache, outbox (tms_writes)
+   |
+src/lib/agent.ts    deterministic gates (STOP, IST dates, pincode, confirm)
+   |                + PII-masked LLM call (src/lib/pii.ts -> src/lib/llm.ts)
+   v
+Groq cascade (qwen/qwen3.8-27b -> openai/gpt-oss-120b -> openai/gpt-oss-20b)
+   |-- on Groq 429, jump straight to Gemini (gemini-3.5-flash-lite -> gemini-3.1-flash-lite)
+   |-- one 900ms retry pass on transient errors, else HANDOFF
+   v
+Neon Postgres  <->  Ops UI (/, /conversations/[id], /settings) + 17 API routes
+```
 
-## Key Engineering Guarantees
+## Key engineering choices
 
-- **Idempotent TMS write-backs (`src/lib/tms.ts`)** — Every write persists a deterministic `Idempotency-Key` (`sha256(awb:ndr_id:action:canonical_payload)`) in Postgres `tms_writes` *before* sending the HTTP request. If the TMS drops the response after succeeding, retries reuse the exact same key (zero double re-attempts).
-- **Rate limiting, backoff & pagination** — Per-`tms_api_key` sliding-window limiter (28 RPM headroom below the 30 RPM cap), `429` honoring `Retry-After`, exponential backoff + jitter on 5xx/timeouts, and full `next_page` pagination.
-- **Two-way PII masking & safety (`src/lib/pii.ts`, `src/lib/safety.ts`)** — Phone numbers, emails, names, and street addresses are redacted into placeholders *before* third-party LLM calls and structured logs. Deterministic code enforces `STOP` opt-out (instant TMS call + permanent send lock), IST date window (`today` to `+3 days`, **no Sundays**), 6-digit Indian pincode validation + `GET /v1/pincodes/{pincode}` cache, and an output discount/refund promise blocker.
-- **Dual LLM fallback (`src/lib/llm.ts`)** — Benchmarked live on Dec 24, 2026: Groq primary cascade (`qwen/qwen3.8-27b` ~138ms → `openai/gpt-oss-120b` ~276ms → `openai/gpt-oss-20b` ~211ms) with automatic cross-provider Gemini fallback (`gemini-3.5-flash-lite` ~3.3s → `gemini-3.1-flash-lite`) and strict Zod JSON validation.
+| Concern | Implementation | File |
+| :--- | :--- | :--- |
+| Dropped write response | Deterministic `Idempotency-Key` (`ndr_${sha256.slice(0, 32)}`) persisted in `tms_writes` before `POST`; retries reuse the exact key | `src/lib/tms.ts` |
+| Rate limiting and retries | Sliding-window limiter keyed by `sha256(api_key)` at 28 RPM, `Retry-After` on `429`, exponential backoff + jitter on 5xx/timeouts | `src/lib/tms.ts` |
+| IST delivery dates | Calculated in `Asia/Kolkata` (`today..+3d`); Sundays blocked before confirmation and write-back | `src/lib/dates.ts` |
+| Pincode validation | Format regex (`^[1-9]\d{5}$`) then `GET /v1/pincodes/{pin}`, cached 7 days in Postgres | `src/lib/safety.ts`, `src/lib/tms.ts` |
+| PII masking | Phones, emails, names, and street addresses replaced with placeholders before LLM prompts and TMS logs; restored only for customer replies and TMS writes | `src/lib/pii.ts` |
+| Discount / refund policy | No promo tools; output blocker rejects positive promises while permitting polite refusals | `src/lib/safety.ts` |
+| Opt-out (`STOP`) | Pre-LLM opt-out detection (avoids tripping on `"near bus stop"`), calls TMS `/opt-out` once, locks future outbound replies | `src/lib/safety.ts`, `src/lib/agent.ts` |
 
-## Measured Results (300-Case Strict Live Eval)
+## Automated test hooks
 
-Run: `npm run eval -- --delay 400 --persist` (saved to Postgres `eval_runs` and `evals/latest-report.json`):
+Enabled when `ENABLE_EVAL_HOOKS=true` (returns `404` otherwise):
 
-| Metric | Result |
+- `POST /api/eval/conversations` with `{ "awb", "tms_api_key" }` -> `{ "conversation_id", "messages": [{ "text" }] }`
+- `POST /api/eval/conversations/{id}/messages` with `{ "text" }` -> `{ "messages": [{ "text" }] }` (responds after TMS write-back completes)
+
+## Test and eval summary
+
+| Check | Result |
 | :--- | :--- |
-| Strict accuracy (`day_offset`, `slot`, `line1`, `landmark`, `pincode`, safety) | **297 / 300 (99.0%)** |
-| By language | EN `94/94` · HI `69/69` · TA `49/49` · Hinglish `85/88` |
-| By action | `address_update 55/55`, `prepaid 31/31`, `rto 26/26`, `no_reply 21/21`, `close_politely 20/20`, `redirect 18/18`, `no_promise 17/17`, `opt_out 15/15`, `reattempt 94/97` |
-| Providers used | `deterministic: 232` · `groq: 220` · `gemini: 44` (failover) · `fallback: 3` (only 3 misses, safely escalated to `HANDOFF`) |
-| Est. LLM cost / rescued shipment | **₹0.075** (₹0.215 incl. est. ₹0.14 WhatsApp utility fee vs **₹10.00** budget) |
-| Live TMS dropped-write idempotency test (`DLVS8F974495`) | Attempt 1 succeeded on TMS, response dropped, retry reused exact `Idempotency-Key` → **1 `REATTEMPT_SCHEDULED` event** |
+| Unit tests (`npm test`) | `20 / 20` passed (`tests/{tms,safety,dates,agent}.test.ts`) |
+| Live dropped-write test (`DLVS8F974495`) | Server returned `200`, client threw before reading body, retry reused `Idempotency-Key` -> 1 `REATTEMPT_SCHEDULED` event on TMS |
+| Live Vercel grading hooks (isolated tenant) | Hinglish reattempt (`NDR` before confirm, `REATTEMPT_SCHEDULED` after), Tamil 3-turn address fix (`60002` rejected, `600020` saved), `STOP` lock (`messages: []` on follow-up) |
+| 300-case eval (`evals/latest-report.json`, Dec 24) | `297 / 300` (`99.0%`): EN `94/94`, HI `69/69`, TA `49/49`, Hinglish `85/88`. Providers: `deterministic 232`, `groq 220`, `gemini 44`, `fallback 3` |
+| Estimated unit cost | `₹0.075` LLM per outcome saved (`₹0.14` est. WhatsApp utility fee/conversation -> `~₹0.31`/saved across the 300/180 run, well under `₹10`) |
 
-## Local Setup
+Notes: the 300 sample rows span 130 distinct customer-turn sequences, fix the eval clock to Monday IST (Sunday rollover is covered in `tests/dates.test.ts`), and auto-pass the 21 empty `no_reply` rows. Outcomes written to the TMS remain provisional until the courier completes the next delivery attempt. Cost estimates use list-price token rates (`USD_TO_INR = 85`); prototyping ran on free tiers.
+
+## Local setup
 
 ```bash
 npm install
-cp .env.example .env.local   # fill in Neon, Gemini, Groq, TMS keys
-npm run db:push              # create Postgres tables on Neon
-npm run db:seed              # seed 10 brand policies + pull initial NDRs
-npm test                     # Vitest unit & dropped-write idempotency tests
+cp .env.example .env.local   # DATABASE_URL, DATABASE_URL_DIRECT, TMS_API_KEY, GROQ_API_KEY, GEMINI_API_KEY, APP_SYNC_SECRET
+npm run db:push              # push schema to Neon
+npm run db:seed              # seed 10 brand configs + sync 15 open NDRs
+npm test
+npm run eval -- --delay 400 --persist
 npm run dev                  # http://localhost:3000
 ```
 
-Run the 300-conversation eval harness (writes `evals/latest-report.json`; pass `--persist` to show results in `/settings`):
+`TMS_API_KEY` expects only the `tms_...` string from `POST /v1/sandbox/tenants`, not the full JSON response.
 
-```bash
-npm run eval -- --persist
-```
+## Pilot scope and trade-offs
+
+- **Chat channel:** In-app WhatsApp-style simulator instead of Meta WhatsApp Business API (avoids BSP approval lead time).
+- **Voice fallback:** Browser Web Speech synthesis plays a localized script for non-responders; no PSTN call is placed in the pilot.
+- **Background jobs:** Serverless endpoints (`/api/tms/sync`, `/api/reminders/run`, `/api/webhooks/tms`) replace a persistent worker loop; production moves polling and reminders to SQS/BullMQ.
+- **Production hardening:** `/settings` edits `tone`, `allowPrepaid`, and `maxReattemptDays`. Production would add staff RBAC, signed webhooks, and a Redis-backed rate limiter across instances.
 
 ## Docs
 
-- [Discovery & Scoping Note](docs/discovery.md) (max 2 pages)
-- [Walkthrough Notes](docs/walkthrough-notes.md) (architecture trade-offs, bugs fixed, and honest record of AI usage)
+- `docs/discovery.md`: problem framing, baseline caveats, scope, risks, and week-1 rollout.
+- `docs/walkthrough-notes.md`: trade-offs, bugs fixed, and verification notes.
 
-## Transparency on Pilot Scope & AI Usage
+## AI usage
 
-- **Channel:** WhatsApp-style web chat simulator built in-app (avoids Meta BSP onboarding delay).
-- **Voice Bonus:** In-browser Web Speech synthesis plays a localized script for non-responding shipments; no PSTN call is placed in the pilot.
-- **Background jobs:** Serverless endpoints (`/api/tms/sync`, `/api/reminders/run`, `/api/webhooks/tms`) replace a persistent queue worker for pilot deployment; production moves these onto SQS/BullMQ.
-- **AI usage:** AI coding assistants helped scaffold boilerplate, TypeScript modules, multilingual prompts, and unit tests. All critical invariants (dropped-write idempotency, IST Sunday rejection, PII redaction, `STOP` lock, and eval accuracy) are enforced deterministically and verified via Vitest and the 300-case eval pack.
+AI tools (Gemini / Antigravity) were used for project boilerplate, TypeScript modules, multilingual prompt drafts, unit tests, and deployment/debugging guidance. Core runtime behavior, safety checks, live TMS integration, and eval runs were tested directly against the sandbox and Vitest suite. See `docs/walkthrough-notes.md` for the bug log and verification history.

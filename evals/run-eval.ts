@@ -245,6 +245,10 @@ async function main() {
   const costPerRescuedInr =
     rescuedCount > 0 ? Number((totalCostInr / rescuedCount).toFixed(4)) : 0;
 
+  const waFeePerConvInr = 0.14;
+  const waFeePerRescuedInr =
+    rescuedCount > 0 ? (waFeePerConvInr * cases.length) / rescuedCount : 0;
+
   const summary = {
     totalCases: cases.length,
     passedCases: passed,
@@ -252,8 +256,10 @@ async function main() {
     rescuedCount,
     totalCostInr: Number(totalCostInr.toFixed(4)),
     costPerRescuedInr,
-    estimatedWhatsAppUtilityCostPerConvInr: 0.14,
-    estimatedTotalProductionCostPerRescuedInr: Number((costPerRescuedInr + 0.14).toFixed(4)),
+    estimatedWhatsAppUtilityCostPerConvInr: waFeePerConvInr,
+    estimatedTotalProductionCostPerRescuedInr: Number(
+      (costPerRescuedInr + waFeePerRescuedInr).toFixed(4)
+    ),
     byAction,
     byLanguage,
     providersUsed,
