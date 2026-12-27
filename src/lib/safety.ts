@@ -155,12 +155,23 @@ export function inferInitialLanguage(
   return "en";
 }
 
+const HEDGED_CONFIRM_REGEX =
+  /(\b(?:maybe|perhaps|might|later|wait|hold\s+on|let\s+me|not\s+sure|unsure|ask\s+my|check\s+with|if\b|but\b|unless|except|after\b|before\b|don'?t|do\s+not|mat\s+kar|mat\s+karna|par\b|lekin|shayad|soch|pooch|dekh\s+ke)\b|शायद|पूछकर|लेकिन|पर\b|मत\s+कर|ஆனால்|கேட்டு|ஒருவேளை|வேண்டாம்)/i;
+
 /**
- * Extracts a deterministic confirmation flag for simple yes/confirm turns.
+ * Returns true when a confirmation contains hedging or conditions (e.g. "yes maybe, let me ask my wife").
+ */
+export function isHedgedConfirmation(text: string): boolean {
+  return HEDGED_CONFIRM_REGEX.test(text);
+}
+
+/**
+ * Extracts a deterministic confirmation flag for simple, unambiguous yes/confirm turns.
  */
 export function isSimpleConfirmation(text: string): boolean {
+  if (isHedgedConfirmation(text)) return false;
   const t = text.trim().toLowerCase();
-  return /^(yes|yeah|yep|yup|ok|okay|correct|yes,?\s*correct|confirmed?|confirm|looks good|right|haan|han|haan,?\s*sahi hai|sahi hai|theek hai|thik hai|kar do|हाँ|हाँ,?\s*सही है|सही है|ठीक है|ஆம்|ஆம்,?\s*சரி|சரி|உறுதி)[.!\s]*$/i.test(
+  return /^(yes|yes,?\s*please|yeah|yep|yup|sure|go\s+ahead|ok|ok\s+please|okay|correct|yes,?\s*correct|confirmed?|confirm|looks\s+good|right|haan|han|haan,?\s*sahi\s+hai|haan,?\s*theek\s+hai|haan,?\s*thik\s+hai|haan\s+kar\s+do|sahi\s+hai|theek\s+hai|thik\s+hai|kar\s+do|हाँ|हाँ,?\s*सही\s+है|हाँ,?\s*ठीक\s+है|सही\s+है|ठीक\s+है|ஆம்|ஆம்,?\s*சரி|சரி|உறுதி)[.!\s]*$/i.test(
     t
   );
 }

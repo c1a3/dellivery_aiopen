@@ -359,9 +359,9 @@ describe("Conversation agent state machine", () => {
     expect(res.timelineEvents.some((e) => e.eventType === "safety_blocked")).toBe(true);
   });
 
-  it("stays silent while human takeover is active", async () => {
+  it("stays silent while human takeover is active, except STOP still opts out", async () => {
     const { tms, calls } = makeMockTms();
-    const res = await processCustomerTurn({
+    const normal = await processCustomerTurn({
       shipment: baseShipment,
       conversation: {
         id: "c5",
@@ -376,7 +376,150 @@ describe("Conversation agent state machine", () => {
       customerText: "Please deliver tomorrow morning",
       tms,
     });
-    expect(res.replies).toHaveLength(0);
+    expect(normal.replies).toHaveLength(0);
     expect(calls).toHaveLength(0);
+
+    const stopDuringTakeover = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c5",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: true,
+      },
+      history: [],
+      customerText: "STOP",
+      tms,
+    });
+    expect(stopDuringTakeover.optedOutShipment).toBe(true);
+    expect(calls.some((c) => c.url.includes("/opt-out"))).toBe(true);
+  });
+
+  it("uses LLM address_line1 and city fallback for unseen address phrasing", async () => {
+    const { tms } = makeMockTms({ serviceable: true });
+    const unseenLlm: LlmRunner = async () => ({
+      output: {
+        intent: "address_update",
+        language: "en",
+        address_line1: "24B Maple Residency",
+        landmark: "Metro Pillar 42",
+        city: "Bengaluru",
+        pincode: "560038",
+        reply: "Confirming your updated address.",
+        needs_human: false,
+      },
+      provider: "gemini",
+      model: "mock",
+      inputTokens: 100,
+      outputTokens: 40,
+      estimatedCostInr: 0.01,
+    });
+
+    const res = await processCustomerTurn({
+      shipment: { ...baseShipment, reasonCode: "ADDRESS_ISSUE" },
+      conversation: {
+        id: "c6",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Drop it at 24B Maple Residency by Metro Pillar 42 560038",
+      tms,
+      llmRunner: unseenLlm,
+    });
+    expect(res.nextState).toBe("AWAITING_CONFIRM");
+    expect(res.nextPendingAction).toMatchObject({
+      type: "address_update",
+      line1: "24B Maple Residency",
+      landmark: "Metro Pillar 42",
+      pincode: "560038",
+    });
+  });
+
+  it("blocks RTO when brand policy disables rto and localizes Hindi Sunday rejection", async () => {
+    const { tms, calls } = makeMockTms();
+    const rtoLlm: LlmRunner = async () => ({
+      output: {
+        intent: "rto",
+        language: "en",
+        reply: "Confirming RTO",
+        needs_human: false,
+      },
+      provider: "gemini",
+      model: "mock",
+      inputTokens: 50,
+      outputTokens: 20,
+      estimatedCostInr: 0.01,
+    });
+
+    const blocked = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c7",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Cancel this order",
+      brandPolicy: {
+        brand: "Bewakoof",
+        tone: "warm_concise",
+        allowedActions: ["reattempt", "address_update", "prepaid", "opt_out"],
+        languages: ["en", "hinglish", "hi", "ta"],
+        allowPrepaid: true,
+        maxReattemptDays: 3,
+      },
+      tms,
+      llmRunner: rtoLlm,
+    });
+    expect(blocked.nextState).toBe("HANDOFF");
+    expect(calls).toHaveLength(0);
+
+    const sunLlm: LlmRunner = async () => ({
+      output: {
+        intent: "reattempt",
+        language: "hi",
+        day_offset: 0,
+        slot: "morning",
+        reply: "ok",
+        needs_human: false,
+      },
+      provider: "gemini",
+      model: "mock",
+      inputTokens: 50,
+      outputTokens: 20,
+      estimatedCostInr: 0.01,
+    });
+
+    const sunReply = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c8",
+        awb: baseShipment.awb,
+        language: "hi",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "आज सुबह भेज दो",
+      tms,
+      llmRunner: sunLlm,
+      now: new Date("2026-12-26T20:36:00.000Z"), // Sunday Dec 27 IST
+    });
+    expect(sunReply.replies[0]).toContain("रविवार");
+    expect(sunReply.replies[0]).not.toContain("re-attempts are not allowed");
   });
 });

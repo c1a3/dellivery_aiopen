@@ -195,4 +195,59 @@ describe("TmsClient resilience & idempotency", () => {
     await cB.checkPincode("110017");
     expect(waits).toHaveLength(0);
   });
+
+  it("fails closed on valid=false or empty 200 pincode responses", async () => {
+    const fetchMock: typeof fetch = async (input) => {
+      if (String(input).endsWith("999999")) {
+        return new Response(JSON.stringify({ valid: false, serviceable: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    const client = new TmsClient({
+      baseUrl: "https://tms.test",
+      apiKey: "key-pin",
+      fetchImpl: fetchMock,
+      onLog: () => {},
+    });
+    expect((await client.checkPincode("999999")).serviceable).toBe(false);
+    expect((await client.checkPincode("560001")).serviceable).toBe(false);
+  });
+
+  it("reconciles ambiguous write failure via GET /v1/shipments/{awb} read-back", async () => {
+    const fetchMock: typeof fetch = async (input, init) => {
+      if ((init?.method || "GET") === "POST") {
+        throw new Error("connection reset");
+      }
+      if (String(input).includes("/v1/shipments/DLVREC1")) {
+        return new Response(
+          JSON.stringify({
+            awb: "DLVREC1",
+            status: "REATTEMPT_SCHEDULED",
+            next_attempt: { date: "2026-12-28", slot: "afternoon" },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const client = new TmsClient({
+      baseUrl: "https://tms.test",
+      apiKey: "key-rec",
+      fetchImpl: fetchMock,
+      outbox: createInMemoryOutbox(),
+      maxRetries: 1,
+      sleepImpl: async () => {},
+      onLog: () => {},
+    });
+
+    const res = await client.scheduleReattempt({
+      awb: "DLVREC1",
+      ndrId: "NDRREC1",
+      date: "2026-12-28",
+      slot: "afternoon",
+      note: "confirmed",
+    });
+    expect(res.reconciled).toBe(true);
+  });
 });

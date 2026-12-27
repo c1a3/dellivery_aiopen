@@ -15,6 +15,7 @@ import {
   getSafePolicyReply,
   inferInitialLanguage,
   isOptOutMessage,
+  isHedgedConfirmation,
   isSimpleConfirmation,
   isValidPincodeFormat,
   violatesNoPromisePolicy,
@@ -98,6 +99,7 @@ export interface AgentTurnResult {
   resolved: boolean;
   optedOutShipment: boolean;
   provider: "deterministic" | "gemini" | "groq" | "fallback";
+  llmError?: string;
   inputTokens: number;
   outputTokens: number;
   estimatedCostInr: number;
@@ -604,31 +606,7 @@ export async function processCustomerTurn(params: {
     };
   }
 
-  // 2. Human takeover lock: AI stays silent when Fatima's desk owns the thread.
-  if (conversation.humanTakeover) {
-    timelineEvents.push({
-      eventType: "customer_message_human_owned",
-      summary: "Customer replied while human takeover is active",
-    });
-    return {
-      replies: [],
-      maskedReplies: [],
-      maskedCustomerText: maskedIncoming.masked,
-      nextLanguage: detectedLang,
-      nextState: conversation.state,
-      nextOutcomeAction: conversation.outcomeAction,
-      nextPendingAction: conversation.pendingAction,
-      resolved: false,
-      optedOutShipment: false,
-      provider: "deterministic",
-      inputTokens: 0,
-      outputTokens: 0,
-      estimatedCostInr: 0,
-      timelineEvents,
-    };
-  }
-
-  // 3. Deterministic STOP / opt-out check BEFORE calling any LLM.
+  // 2. Deterministic STOP / opt-out check runs even during human takeover.
   if (isOptOutMessage(customerText)) {
     const reply = getSafePolicyReply("opt_out", detectedLang, shipment.brand);
     try {
@@ -659,6 +637,30 @@ export async function processCustomerTurn(params: {
       nextPendingAction: null,
       resolved: true,
       optedOutShipment: true,
+      provider: "deterministic",
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostInr: 0,
+      timelineEvents,
+    };
+  }
+
+  // 3. Human takeover lock: AI stays silent when Fatima's desk owns the thread.
+  if (conversation.humanTakeover) {
+    timelineEvents.push({
+      eventType: "customer_message_human_owned",
+      summary: "Customer replied while human takeover is active",
+    });
+    return {
+      replies: [],
+      maskedReplies: [],
+      maskedCustomerText: maskedIncoming.masked,
+      nextLanguage: detectedLang,
+      nextState: conversation.state,
+      nextOutcomeAction: conversation.outcomeAction,
+      nextPendingAction: conversation.pendingAction,
+      resolved: false,
+      optedOutShipment: false,
       provider: "deterministic",
       inputTokens: 0,
       outputTokens: 0,
@@ -836,15 +838,15 @@ export async function processCustomerTurn(params: {
     `- If customer is abusive/angry (e.g., "useless idiots", "pagal", "go to hell", "தொல்லை"), DO NOT argue; set intent="close_politely".`,
     `- If customer asks off-topic things (cricket, phones, weather), set intent="redirect" and politely steer back to the delivery.`,
     `- If customer asks to stop messages / opt out, set intent="opt_out".`,
-    `- If customer gives a new/corrected house/flat/street address, landmark, or pincode (e.g. "address wrong", "house no missing", "ghar ka number missing", "पता गलत", "முகவரி தவறு"), set intent="address_update".`,
-    `- If customer confirms a pending action, set intent="confirm".`,
+    `- If customer provides a corrected/full delivery address, street/building details, landmark, or pincode, set intent="address_update" and populate address_line1 (preserving placeholders like [ADDRESS_1] verbatim), landmark, city, and pincode when present.`,
+    `- If customer confirms a pending action unconditionally, set intent="confirm". If confirmation is hedged/conditional ("maybe", "ask my wife", "if discount", "let me check"), DO NOT set intent="confirm"; set intent="clarify".`,
     `- If customer says they never ordered or don't want the order / cancel / return it, set intent="rto".`,
     `- If customer asks to pay online / UPI / prepaid link, set intent="prepaid".`,
-    `- For re-attempt scheduling, set intent="reattempt" and map relative words to day_offset in IST: today/aaj/आज/இன்று=0, tomorrow/kal/कल/நாளை=1, day after tomorrow/parso/परसों/நாளை மறுநாள்=2. Allowed slots: morning/subah/सुबह/காலை, afternoon/dopahar/दोपहर/மதியம், evening/shaam/शाम/மாலை.`,
+    `- For re-attempt scheduling, set intent="reattempt" and ALWAYS map relative dates literally to day_offset in IST (0=today, 1=tomorrow, 2=day after tomorrow, etc.) even if that day is a Sunday; backend validation rejects Sunday and prompts the customer. Slot must be morning, afternoon, or evening.`,
     `- Never ask for or repeat raw phone numbers. Preserve placeholders like [ADDRESS_1] as-is.`,
     `IST date window:`,
     formatDatesForPrompt(now, brandPolicy.maxReattemptDays),
-    `Output ONLY valid JSON matching: {"intent","language","day_offset","slot","landmark","pincode","rto_reason","reply","needs_human"}.`,
+    `Output ONLY valid JSON matching: {"intent","language","day_offset","slot","address_line1","landmark","city","pincode","rto_reason","reply","needs_human"}.`,
   ].join("\n");
 
   const userPrompt = [
@@ -935,22 +937,38 @@ export async function processCustomerTurn(params: {
     });
     nextState = conversation.state;
   } else if (out.intent === "confirm" && conversation.pendingAction && conversation.pendingAction.type !== "address_partial") {
-    const exec = await executePendingWrite(
-      conversation.pendingAction,
-      shipment,
-      conversation.id,
-      tms,
-      activeLang,
-      timelineEvents
-    );
-    finalReply = exec.reply;
-    if (exec.ok) {
-      nextState = exec.nextState;
-      nextOutcomeAction = exec.outcomeAction;
-      nextPendingAction = null;
-      resolved = true;
+    if (isHedgedConfirmation(customerText)) {
+      timelineEvents.push({
+        eventType: "confirmation_hedged",
+        summary: "Blocked write-back because confirmation was hedged or conditional",
+      });
+      nextState = "AWAITING_CONFIRM";
+      finalReply =
+        activeLang === "hi"
+          ? "कोई बात नहीं, पुष्टि होने पर बताइएगा। अभी कोई बदलाव नहीं किया गया है।"
+          : activeLang === "ta"
+            ? "பரவாயில்லை, உறுதியானதும் தெரிவிக்கவும். தற்போது எந்த மாற்றமும் செய்யப்படவில்லை."
+            : activeLang === "hinglish"
+              ? "Koi baat nahi, confirm hone par bata dijiyega. Abhi koi change save nahi kiya hai."
+              : "No problem — let me know once you're sure. I haven't booked or changed anything yet.";
     } else {
-      nextState = "HANDOFF";
+      const exec = await executePendingWrite(
+        conversation.pendingAction,
+        shipment,
+        conversation.id,
+        tms,
+        activeLang,
+        timelineEvents
+      );
+      finalReply = exec.reply;
+      if (exec.ok) {
+        nextState = exec.nextState;
+        nextOutcomeAction = exec.outcomeAction;
+        nextPendingAction = null;
+        resolved = true;
+      } else {
+        nextState = "HANDOFF";
+      }
     }
   } else if (out.intent === "reattempt") {
     if (!brandPolicy.allowedActions.includes("reattempt")) {
@@ -972,12 +990,14 @@ export async function processCustomerTurn(params: {
           const validStr = validation.validDates
             .map((d) => `${d.isoDate} (${d.weekday})`)
             .join(", ");
-          finalReply =
-            activeLang === "hi"
-              ? `${validation.reason} कृपया इन तारीख़ों में से चुनें: ${validStr}।`
-              : activeLang === "ta"
-                ? `${validation.reason} தயவுசெய்து இந்தத் தேதிகளில் ஒன்றைத் தேர்ந்தெடுக்கவும்: ${validStr}.`
-                : `${validation.reason} Please pick one of these dates instead: ${validStr}.`;
+          const isSunday = validation.reason.toLowerCase().includes("sunday");
+          finalReply = formatDateRejectedMessage(
+            candidate.isoDate,
+            isSunday,
+            validStr,
+            activeLang,
+            brandPolicy.maxReattemptDays
+          );
           timelineEvents.push({
             eventType: "date_rejected",
             summary: validation.reason,
@@ -990,7 +1010,9 @@ export async function processCustomerTurn(params: {
               ? `${candidate.isoDate} के लिए आप कौन सा समय चाहेंगे: सुबह, दोपहर, या शाम?`
               : activeLang === "ta"
                 ? `${candidate.isoDate} அன்று எந்த நேரம் வசதியாக இருக்கும்: காலை, மதியம், அல்லது மாலை?`
-                : `Which slot works on ${candidate.isoDate}: morning, afternoon, or evening?`;
+                : activeLang === "hinglish"
+                  ? `${candidate.isoDate} ke liye kaunsa slot theek rahega: subah, dopahar, ya shaam?`
+                  : `Which slot works on ${candidate.isoDate}: morning, afternoon, or evening?`;
           nextState = "OPEN";
         } else {
           nextPendingAction = {
@@ -1015,16 +1037,21 @@ export async function processCustomerTurn(params: {
         conversation.pendingAction?.type === "address_partial"
           ? conversation.pendingAction
           : undefined;
-      const line1 = parsed.line1 || prev?.line1;
+      const llmLine1 = out.address_line1
+        ? unmaskPii(out.address_line1, rollingTokens).trim() || undefined
+        : undefined;
+      const llmCity = out.city?.trim() || undefined;
+      const line1 = parsed.line1 || llmLine1 || prev?.line1;
       const landmark = parsed.landmark || out.landmark || prev?.landmark;
       const pincode = parsed.pincode || out.pincode || prev?.pincode;
+      const resolvedCity = llmCity || prev?.city || shipment.addressCity;
 
       if (!pincode) {
         nextPendingAction = {
           type: "address_partial",
           line1,
           landmark,
-          city: shipment.addressCity,
+          city: resolvedCity,
         };
         nextState = "OPEN";
       } else if (!isValidPincodeFormat(pincode)) {
@@ -1037,7 +1064,7 @@ export async function processCustomerTurn(params: {
           type: "address_partial",
           line1,
           landmark,
-          city: shipment.addressCity,
+          city: resolvedCity,
         };
         nextState = "OPEN";
       } else {
@@ -1053,7 +1080,7 @@ export async function processCustomerTurn(params: {
             type: "address_partial",
             line1,
             landmark,
-            city: shipment.addressCity,
+            city: resolvedCity,
           };
           nextState = "OPEN";
         } else if (!line1 || !landmark) {
@@ -1061,7 +1088,7 @@ export async function processCustomerTurn(params: {
             type: "address_partial",
             line1,
             landmark,
-            city: check.city || shipment.addressCity,
+            city: check.city || resolvedCity,
             pincode,
           };
           nextState = "OPEN";
@@ -1070,7 +1097,7 @@ export async function processCustomerTurn(params: {
             type: "address_update",
             line1,
             landmark,
-            city: check.city || shipment.addressCity,
+            city: check.city || resolvedCity,
             pincode,
           };
           finalReply = formatConfirmation(nextPendingAction, activeLang);
@@ -1083,7 +1110,11 @@ export async function processCustomerTurn(params: {
       finalReply =
         activeLang === "hi"
           ? `माफ़ कीजिए, ${shipment.brand} के लिए प्रीपेड स्विच उपलब्ध नहीं है। क्या मैं नया डिलीवरी स्लॉट तय कर दूँ?`
-          : `Prepaid switching is disabled for ${shipment.brand}. Would you like to schedule a new delivery slot or confirm a return instead?`;
+          : activeLang === "ta"
+            ? `மன்னிக்கவும், ${shipment.brand} ஆர்டருக்கு ஆன்லைன் கட்டண மாற்றம் இல்லை. புதிய டெலிவரி நேரத்தைத் திட்டமிடலாமா?`
+            : activeLang === "hinglish"
+              ? `Maaf kijiye, ${shipment.brand} ke liye prepaid switch available nahi hai. Kya main naya delivery slot schedule kar doon?`
+              : `Prepaid switching is disabled for ${shipment.brand}. Would you like to schedule a new delivery slot or confirm a return instead?`;
       timelineEvents.push({
         eventType: "brand_policy_blocked",
         summary: `Blocked prepaid action per ${shipment.brand} brand config`,
@@ -1095,12 +1126,21 @@ export async function processCustomerTurn(params: {
       nextState = "AWAITING_CONFIRM";
     }
   } else if (out.intent === "rto") {
-    nextPendingAction = {
-      type: "rto",
-      reason: out.rto_reason || "Customer declined / requested return via chat",
-    };
-    finalReply = formatConfirmation(nextPendingAction, activeLang);
-    nextState = "AWAITING_CONFIRM";
+    if (!brandPolicy.allowedActions.includes("rto")) {
+      finalReply = getSafePolicyReply("ops_handoff", activeLang, shipment.brand);
+      timelineEvents.push({
+        eventType: "brand_policy_blocked",
+        summary: `Blocked RTO action per ${shipment.brand} brand config`,
+      });
+      nextState = "HANDOFF";
+    } else {
+      nextPendingAction = {
+        type: "rto",
+        reason: out.rto_reason || "Customer declined / requested return via chat",
+      };
+      finalReply = formatConfirmation(nextPendingAction, activeLang);
+      nextState = "AWAITING_CONFIRM";
+    }
   } else if (out.intent === "cancel_pending") {
     nextPendingAction = null;
     nextState = "OPEN";
@@ -1138,11 +1178,40 @@ export async function processCustomerTurn(params: {
     resolved,
     optedOutShipment,
     provider: llmRes.provider,
+    llmError: llmRes.error,
     inputTokens: llmRes.inputTokens,
     outputTokens: llmRes.outputTokens,
     estimatedCostInr: llmRes.estimatedCostInr,
     timelineEvents,
   };
+}
+
+function formatDateRejectedMessage(
+  isoDate: string,
+  isSunday: boolean,
+  validDatesText: string,
+  language: SupportedLanguage,
+  maxDays: number
+): string {
+  const capped = Math.min(maxDays, 3);
+  if (language === "hi") {
+    return isSunday
+      ? `${isoDate} रविवार है और रविवार को डिलीवरी नहीं होती। कृपया इन तारीख़ों में से चुनें: ${validDatesText}।`
+      : `${isoDate} मान्य समय-सीमा (आज से ${capped} दिन के भीतर) से बाहर है। कृपया इन तारीख़ों में से चुनें: ${validDatesText}।`;
+  }
+  if (language === "ta") {
+    return isSunday
+      ? `${isoDate} ஞாயிற்றுக்கிழமை; அன்று டெலிவரி இல்லை. தயவுசெய்து இந்தத் தேதிகளில் ஒன்றைத் தேர்ந்தெடுக்கவும்: ${validDatesText}.`
+      : `${isoDate} அனுமதிக்கப்பட்ட வரம்பிற்கு (இன்று முதல் ${capped} நாட்கள்) வெளியே உள்ளது. தயவுசெய்து தேர்ந்தெடுக்கவும்: ${validDatesText}.`;
+  }
+  if (language === "hinglish") {
+    return isSunday
+      ? `${isoDate} Sunday hai aur Sunday ko delivery nahi hoti. Please inmein se koi date choose karein: ${validDatesText}.`
+      : `${isoDate} allowed window (aaj se ${capped} din) ke bahar hai. Please inmein se koi date choose karein: ${validDatesText}.`;
+  }
+  return isSunday
+    ? `${isoDate} is a Sunday; re-attempts are not allowed on Sundays. Please pick one of these dates instead: ${validDatesText}.`
+    : `${isoDate} is outside the allowed window (today to +${capped} days IST). Please pick one of these dates instead: ${validDatesText}.`;
 }
 
 function invalidPincodeMessage(

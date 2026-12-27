@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { maskPii, redactForLog, unmaskPii } from "@/lib/pii";
 import {
+  isHedgedConfirmation,
   isOptOutMessage,
+  isSimpleConfirmation,
   isValidPincodeFormat,
   violatesNoPromisePolicy,
 } from "@/lib/safety";
@@ -101,5 +103,14 @@ describe("Safety guards", () => {
     expect(
       violatesNoPromisePolicy("இந்த ஆர்டருக்கு தள்ளுபடி வழங்க முடியாது.").violated
     ).toBe(false);
+  });
+
+  it("blocks hedged confirmations while accepting unambiguous ones", () => {
+    expect(isHedgedConfirmation("Yes maybe, let me ask my wife first")).toBe(true);
+    expect(isSimpleConfirmation("Yes maybe, let me ask my wife first")).toBe(false);
+    expect(isSimpleConfirmation("Haan par kal nahi")).toBe(false);
+    expect(isSimpleConfirmation("Yes please")).toBe(true);
+    expect(isSimpleConfirmation("हाँ ठीक है")).toBe(true);
+    expect(isSimpleConfirmation("ஆம், சரி")).toBe(true);
   });
 });
