@@ -23,12 +23,19 @@ export async function POST(
         shipmentId: conversations.shipmentId,
         tenantHash: conversations.tenantHash,
         awb: conversations.awb,
+        state: conversations.state,
       })
       .from(conversations)
       .where(eq(conversations.id, id))
       .limit(1);
     if (!conv) {
       return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+    }
+    if (conv.state === "OPTED_OUT") {
+      return NextResponse.json(
+        { error: "Cannot change takeover state on an opted-out conversation." },
+        { status: 403 }
+      );
     }
 
     await db

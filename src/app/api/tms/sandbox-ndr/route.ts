@@ -1,12 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { isAuthorizedSyncRequest } from "@/lib/auth";
-import {
-  createServerTmsClient,
-  startConversationForShipment,
-  upsertShipmentFromNdr,
-} from "@/lib/service";
-import type { TmsNdrEvent } from "@/lib/tms";
+import { spawnSandboxNdrForOps } from "@/lib/service";
 
 export const maxDuration = 60;
 
@@ -26,41 +21,13 @@ export async function POST(req: NextRequest) {
   if (!isAuthorizedSyncRequest(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  const apiKey = process.env.TMS_API_KEY?.trim();
-  if (!apiKey) {
-    return NextResponse.json({ error: "TMS_API_KEY not configured" }, { status: 500 });
-  }
-
   try {
     const body = BodySchema.parse(await req.json());
-    const tms = createServerTmsClient(apiKey);
-    const created = await tms.createSandboxNdr(body);
-
-    const awb =
-      typeof created.awb === "string"
-        ? created.awb
-        : typeof (created.ndr as Record<string, unknown> | undefined)?.awb === "string"
-          ? String((created.ndr as Record<string, unknown>).awb)
-          : null;
-
-    if (!awb) {
-      return NextResponse.json({ ok: true, created });
-    }
-
-    const ndr = (await tms.getNdrByAwb(awb)) ?? (created as unknown as TmsNdrEvent);
-    const shipment = await upsertShipmentFromNdr(ndr, "ops", undefined, apiKey);
-    const started = await startConversationForShipment({ shipment, source: "ops" });
-
-    return NextResponse.json({
-      ok: true,
-      awb: shipment.awb,
-      conversationId: started.conversationId,
-    });
+    const result = await spawnSandboxNdrForOps(body);
+    return NextResponse.json({ ok: true, ...result });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    const msg = err instanceof Error ? err.message : String(err);
+    const status = msg.includes("TMS_API_KEY") ? 500 : err instanceof z.ZodError ? 400 : 500;
+    return NextResponse.json({ error: msg }, { status });
   }
 }

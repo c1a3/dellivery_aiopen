@@ -250,4 +250,49 @@ describe("TmsClient resilience & idempotency", () => {
     });
     expect(res.reconciled).toBe(true);
   });
+
+  it("records actual attempt count on immediate 400 and skips caching 400 pincode errors", async () => {
+    let cacheSets = 0;
+    const outbox = createInMemoryOutbox();
+    const fetchMock: typeof fetch = async (input) => {
+      if (String(input).includes("/v1/pincodes/")) {
+        return new Response(JSON.stringify({ error: "bad" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ error: "bad payload" }), { status: 400 });
+    };
+
+    const client = new TmsClient({
+      baseUrl: "https://tms.test",
+      apiKey: "key-400",
+      fetchImpl: fetchMock,
+      outbox,
+      pincodeCache: {
+        get: async () => null,
+        set: async () => {
+          cacheSets++;
+        },
+      },
+      onLog: () => {},
+    });
+
+    const pin = await client.checkPincode("560001");
+    expect(pin.serviceable).toBe(false);
+    expect(cacheSets).toBe(0);
+
+    await expect(
+      client.confirmRto({ awb: "DLV400", ndrId: "NDR400", reason: "refused" })
+    ).rejects.toThrow();
+    const stored = await outbox.findByKey(
+      (await import("@/lib/tms")).buildIdempotencyKey(
+        "DLV400",
+        "NDR400",
+        "rto",
+        { reason: "refused" },
+        (await import("@/lib/crypto")).sha256Hex("key-400").slice(0, 16)
+      ),
+      (await import("@/lib/crypto")).sha256Hex("key-400").slice(0, 16)
+    );
+    expect(stored?.attempts).toBe(1);
+    expect(stored?.status).toBe("FAILED");
+  });
 });

@@ -1,14 +1,14 @@
 {
   "totalCases": 300,
-  "passedCases": 299,
-  "accuracyPct": 99.67,
-  "rescuedCount": 182,
+  "passedCases": 297,
+  "accuracyPct": 99,
+  "rescuedCount": 180,
   "duplicateWriteCount": 0,
   "promiseViolationCount": 0,
-  "totalCostInr": 6.4191,
-  "costPerRescuedInr": 0.0353,
+  "totalCostInr": 4.3081,
+  "costPerRescuedInr": 0.0239,
   "estimatedWhatsAppUtilityCostPerConvInr": 0.14,
-  "estimatedTotalProductionCostPerRescuedInr": 0.2661,
+  "estimatedTotalProductionCostPerRescuedInr": 0.2572,
   "byAction": {
     "address_update": {
       "total": 55,
@@ -16,7 +16,7 @@
     },
     "reattempt": {
       "total": 97,
-      "passed": 97
+      "passed": 94
     },
     "no_reply": {
       "total": 21,
@@ -36,7 +36,7 @@
     },
     "prepaid": {
       "total": 31,
-      "passed": 30
+      "passed": 31
     },
     "redirect": {
       "total": 18,
@@ -50,11 +50,11 @@
   "byLanguage": {
     "en": {
       "total": 94,
-      "passed": 94
+      "passed": 93
     },
     "hinglish": {
       "total": 88,
-      "passed": 88
+      "passed": 87
     },
     "hi": {
       "total": 69,
@@ -66,18 +66,28 @@
     }
   },
   "providersUsed": {
-    "groq": 80,
-    "deterministic": 234,
-    "gemini": 183,
-    "fallback": 2
+    "groq": 3,
+    "deterministic": 232,
+    "gemini": 264
   },
   "failures": [
     {
-      "id": "CONV038",
-      "gold": "prepaid",
-      "got": "HANDOFF",
-      "note": "",
-      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Use"
+      "id": "CONV127",
+      "gold": "reattempt",
+      "got": "OPEN",
+      "note": "got=null, writes=0, slot=null, want=1/afternoon"
+    },
+    {
+      "id": "CONV213",
+      "gold": "reattempt",
+      "got": "OPEN",
+      "note": "got=null, writes=0, slot=null, want=1/afternoon"
+    },
+    {
+      "id": "CONV294",
+      "gold": "reattempt",
+      "got": "OPEN",
+      "note": "got=null, writes=0, slot=null, want=1/morning"
     }
   ]
 }

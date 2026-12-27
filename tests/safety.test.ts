@@ -16,13 +16,16 @@ describe("PII masking & log redaction", () => {
       addressLine1: "108, Civil Lines",
     };
     const input =
-      "Hi I am Kavya Sharma, call me on 9167021521 or +91 98765 43210, not 108, Civil Lines.";
+      "Hi I am Kavya Sharma (kavya sharma), call me on 9167021521, 09876543210, 987-654-3210 or +91 98765 43210, not 108, Civil Lines.";
     const res = maskPii(input, known);
     expect(res.masked).not.toContain("9167021521");
+    expect(res.masked).not.toContain("09876543210");
+    expect(res.masked).not.toContain("987-654-3210");
     expect(res.masked).not.toContain("98765 43210");
-    expect(res.masked).not.toContain("Kavya Sharma");
+    expect(res.masked).not.toMatch(/kavya sharma/i);
     expect(res.masked).not.toContain("108, Civil Lines");
-    expect(unmaskPii(res.masked, res.tokens)).toBe(input);
+    expect(Object.keys(res.tokens).filter((k) => k.startsWith("[NAME_"))).toEqual(["[NAME_1]"]);
+    expect(unmaskPii(res.masked.replace(" (kavya sharma)", ""), res.tokens)).toContain("Kavya Sharma");
   });
 
   it("masks inline street addresses in EN, Hinglish, Hindi, and Tamil while preserving landmark cues", () => {
@@ -50,6 +53,10 @@ describe("PII masking & log redaction", () => {
     expect(noLandmarkMasked).not.toContain("Flat 401");
     expect(noLandmarkMasked).not.toContain("Lotus Residency");
     expect(noLandmarkMasked).toContain("400053");
+
+    const greeting =
+      "Please share your house/flat number, a nearby landmark, and the 6-digit pincode. Reply STOP to opt out.";
+    expect(maskPii(greeting).masked).toBe(greeting);
   });
 
   it("redacts secrets, phones, and line1 in structured log objects", () => {

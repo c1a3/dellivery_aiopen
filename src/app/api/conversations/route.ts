@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ilike, ne, or } from "drizzle-orm";
 import { conversations, getDb, shipments } from "@/db";
+import { maskPhoneDisplay } from "@/lib/pii";
 
 export async function GET(req: NextRequest) {
   try {
@@ -11,16 +12,38 @@ export async function GET(req: NextRequest) {
     const brand = searchParams.get("brand");
     const language = searchParams.get("language");
     const source = searchParams.get("source");
-    const search = searchParams.get("q")?.trim().toLowerCase();
+    const search = searchParams.get("q")?.trim();
 
     const conditions = [];
-    if (state && state !== "all") conditions.push(eq(conversations.state, state));
+    if (state === "OPEN") {
+      conditions.push(eq(conversations.state, "OPEN"), eq(conversations.humanTakeover, false));
+    } else if (state === "HANDOFF") {
+      conditions.push(
+        or(
+          eq(conversations.state, "HANDOFF"),
+          and(eq(conversations.humanTakeover, true), ne(conversations.state, "OPTED_OUT"))
+        )!
+      );
+    } else if (state && state !== "all") {
+      conditions.push(eq(conversations.state, state));
+    }
     if (language && language !== "all") conditions.push(eq(conversations.language, language));
     if (source === "ops" || source === "eval") conditions.push(eq(conversations.source, source));
     if (reason && reason !== "all") conditions.push(eq(shipments.reasonCode, reason));
     if (brand && brand !== "all") conditions.push(eq(shipments.brand, brand));
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push(
+        or(
+          ilike(conversations.awb, pattern),
+          ilike(shipments.brand, pattern),
+          ilike(shipments.addressCity, pattern),
+          ilike(shipments.customerName, pattern)
+        )!
+      );
+    }
 
-    const query = db
+    const rows = await db
       .select({
         id: conversations.id,
         awb: conversations.awb,
@@ -52,26 +75,9 @@ export async function GET(req: NextRequest) {
       .orderBy(desc(conversations.updatedAt))
       .limit(200);
 
-    let rows = await query;
-
-    if (search) {
-      rows = rows.filter(
-        (r) =>
-          r.awb.toLowerCase().includes(search) ||
-          r.brand.toLowerCase().includes(search) ||
-          r.addressCity.toLowerCase().includes(search) ||
-          r.customerName.toLowerCase().includes(search)
-      );
-    }
-
-    // Mask phone numbers in list payload to limit unnecessary PII exposure.
-    const sanitized = rows.map((r) => ({
+    const sanitized = rows.map(({ customerPhone, ...r }) => ({
       ...r,
-      customerPhoneMasked:
-        r.customerPhone.length >= 4
-          ? `${"•".repeat(Math.max(r.customerPhone.length - 4, 4))}${r.customerPhone.slice(-4)}`
-          : "••••",
-      customerPhone: undefined,
+      customerPhoneMasked: maskPhoneDisplay(customerPhone),
     }));
 
     return NextResponse.json({ conversations: sanitized });

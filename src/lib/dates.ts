@@ -22,22 +22,25 @@ export function getIstDateParts(now: Date = new Date()): {
   weekday: string;
 } {
   const shifted = new Date(now.getTime() + IST_OFFSET_MS);
-  const isoDate = shifted.toISOString().slice(0, 10);
   const weekdayIndex = shifted.getUTCDay();
-  return { isoDate, weekdayIndex, weekday: WEEKDAYS[weekdayIndex] };
+  return {
+    isoDate: shifted.toISOString().slice(0, 10),
+    weekdayIndex,
+    weekday: WEEKDAYS[weekdayIndex],
+  };
 }
 
-export function addIstDays(base: Date, dayOffset: number): CandidateDate {
+export function addIstDays(base: Date, dayOffset: number, maxDays = 3): CandidateDate {
+  const capped = Math.min(Math.max(maxDays, 0), 3);
   const shifted = new Date(base.getTime() + IST_OFFSET_MS + dayOffset * DAY_MS);
-  const isoDate = shifted.toISOString().slice(0, 10);
   const weekdayIndex = shifted.getUTCDay();
   const isSunday = weekdayIndex === 0;
   return {
     offset: dayOffset,
-    isoDate,
+    isoDate: shifted.toISOString().slice(0, 10),
     weekday: WEEKDAYS[weekdayIndex],
     isSunday,
-    valid: dayOffset >= 0 && dayOffset <= 3 && !isSunday,
+    valid: dayOffset >= 0 && dayOffset <= capped && !isSunday,
   };
 }
 
@@ -45,13 +48,9 @@ export function getCandidateDates(now: Date = new Date(), maxDays = 3): Candidat
   const capped = Math.min(Math.max(maxDays, 0), 3);
   const dates: CandidateDate[] = [];
   for (let i = 0; i <= capped; i++) {
-    dates.push(addIstDays(now, i));
+    dates.push(addIstDays(now, i, capped));
   }
   return dates;
-}
-
-export function getValidReattemptDates(now: Date = new Date(), maxDays = 3): CandidateDate[] {
-  return getCandidateDates(now, maxDays).filter((d) => d.valid);
 }
 
 export function validateReattemptDate(
@@ -59,8 +58,8 @@ export function validateReattemptDate(
   now: Date = new Date(),
   maxDays = 3
 ): { ok: true; date: CandidateDate } | { ok: false; reason: string; validDates: CandidateDate[] } {
-  const candidates = getCandidateDates(now, maxDays);
-  const validDates = candidates.filter((d) => d.valid);
+  const capped = Math.min(Math.max(maxDays, 0), 3);
+  const validDates = getCandidateDates(now, capped).filter((d) => d.valid);
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
     return { ok: false, reason: "Invalid date format (expected YYYY-MM-DD).", validDates };
@@ -71,14 +70,13 @@ export function validateReattemptDate(
     return { ok: false, reason: "Invalid calendar date.", validDates };
   }
 
-  const todayIso = getIstDateParts(now).isoDate;
-  const todayUtc = new Date(`${todayIso}T00:00:00.000Z`);
+  const todayUtc = new Date(`${getIstDateParts(now).isoDate}T00:00:00.000Z`);
   const diffDays = Math.round((parsed.getTime() - todayUtc.getTime()) / DAY_MS);
 
-  if (diffDays < 0 || diffDays > Math.min(maxDays, 3)) {
+  if (diffDays < 0 || diffDays > capped) {
     return {
       ok: false,
-      reason: `Date ${isoDate} is outside the allowed window (today to +${Math.min(maxDays, 3)} days IST).`,
+      reason: `Date ${isoDate} is outside the allowed window (today to +${capped} days IST).`,
       validDates,
     };
   }
@@ -114,15 +112,12 @@ export function formatDatesForPrompt(now: Date = new Date(), maxDays = 3): strin
     .join("\n");
 }
 
+const SLOT_LABELS: Record<string, Record<DeliverySlot, string>> = {
+  hi: { morning: "सुबह", afternoon: "दोपहर", evening: "शाम" },
+  ta: { morning: "காலை", afternoon: "மதியம்", evening: "மாலை" },
+  hinglish: { morning: "subah", afternoon: "dopahar", evening: "shaam" },
+};
+
 export function formatSlotLabel(slot: DeliverySlot, language: string): string {
-  if (language === "hi") {
-    return slot === "morning" ? "सुबह" : slot === "afternoon" ? "दोपहर" : "शाम";
-  }
-  if (language === "ta") {
-    return slot === "morning" ? "காலை" : slot === "afternoon" ? "மதியம்" : "மாலை";
-  }
-  if (language === "hinglish") {
-    return slot === "morning" ? "subah" : slot === "afternoon" ? "dopahar" : "shaam";
-  }
-  return slot;
+  return SLOT_LABELS[language]?.[slot] ?? slot;
 }

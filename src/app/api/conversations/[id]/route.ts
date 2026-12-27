@@ -8,6 +8,7 @@ import {
   timelineEvents,
   tmsWrites,
 } from "@/db";
+import { maskPhoneDisplay } from "@/lib/pii";
 
 export async function GET(
   _req: NextRequest,
@@ -17,8 +18,8 @@ export async function GET(
     const { id } = await context.params;
     const db = getDb();
 
-    // Explicit select so encrypted tmsApiKeyEnc is NEVER serialized to the client.
-    const convRows = await db
+    // Explicit select excludes tmsApiKeyEnc, raw addressLine1, and raw write payloads.
+    const [conv] = await db
       .select({
         id: conversations.id,
         shipmentId: conversations.shipmentId,
@@ -42,25 +43,52 @@ export async function GET(
       .where(eq(conversations.id, id))
       .limit(1);
 
-    const conv = convRows[0];
     if (!conv) {
       return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
     }
 
     const [shipRows, msgRows, evtRows, writeRows] = await Promise.all([
-      db.select().from(shipments).where(eq(shipments.id, conv.shipmentId)).limit(1),
       db
-        .select()
-        .from(messages)
-        .where(eq(messages.conversationId, id))
-        .orderBy(messages.createdAt),
+        .select({
+          awb: shipments.awb,
+          ndrId: shipments.ndrId,
+          brand: shipments.brand,
+          reasonCode: shipments.reasonCode,
+          courierRemark: shipments.courierRemark,
+          attemptNo: shipments.attemptNo,
+          attemptedAt: shipments.attemptedAt,
+          paymentMode: shipments.paymentMode,
+          codAmount: shipments.codAmount,
+          customerName: shipments.customerName,
+          customerPhone: shipments.customerPhone,
+          preferredLanguage: shipments.preferredLanguage,
+          addressCity: shipments.addressCity,
+          addressPincode: shipments.addressPincode,
+          itemsJson: shipments.itemsJson,
+          tmsStatus: shipments.tmsStatus,
+          optedOut: shipments.optedOut,
+        })
+        .from(shipments)
+        .where(eq(shipments.id, conv.shipmentId))
+        .limit(1),
+      db.select().from(messages).where(eq(messages.conversationId, id)).orderBy(messages.createdAt),
       db
         .select()
         .from(timelineEvents)
         .where(eq(timelineEvents.shipmentId, conv.shipmentId))
         .orderBy(desc(timelineEvents.createdAt)),
       db
-        .select()
+        .select({
+          id: tmsWrites.id,
+          idempotencyKey: tmsWrites.idempotencyKey,
+          action: tmsWrites.action,
+          endpoint: tmsWrites.endpoint,
+          status: tmsWrites.status,
+          attempts: tmsWrites.attempts,
+          lastHttpStatus: tmsWrites.lastHttpStatus,
+          lastError: tmsWrites.lastError,
+          updatedAt: tmsWrites.updatedAt,
+        })
         .from(tmsWrites)
         .where(eq(tmsWrites.shipmentId, conv.shipmentId))
         .orderBy(desc(tmsWrites.createdAt)),
@@ -70,29 +98,10 @@ export async function GET(
     return NextResponse.json({
       conversation: conv,
       shipment: s
-        ? {
-            awb: s.awb,
-            ndrId: s.ndrId,
-            brand: s.brand,
-            reasonCode: s.reasonCode,
-            courierRemark: s.courierRemark,
-            attemptNo: s.attemptNo,
-            attemptedAt: s.attemptedAt,
-            paymentMode: s.paymentMode,
-            codAmount: s.codAmount,
-            customerName: s.customerName,
-            customerPhoneMasked:
-              s.customerPhone.length >= 4
-                ? `${"•".repeat(Math.max(s.customerPhone.length - 4, 4))}${s.customerPhone.slice(-4)}`
-                : "••••",
-            preferredLanguage: s.preferredLanguage,
-            addressLine1: s.addressLine1,
-            addressCity: s.addressCity,
-            addressPincode: s.addressPincode,
-            itemsJson: s.itemsJson,
-            tmsStatus: s.tmsStatus,
-            optedOut: s.optedOut,
-          }
+        ? (({ customerPhone, ...rest }) => ({
+            ...rest,
+            customerPhoneMasked: maskPhoneDisplay(customerPhone),
+          }))(s)
         : null,
       messages: msgRows,
       timeline: evtRows,

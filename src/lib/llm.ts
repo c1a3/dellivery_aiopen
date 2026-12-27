@@ -39,18 +39,22 @@ export interface LlmCallResult {
   error?: string;
 }
 
-export interface LlmTurnMessage {
-  role: "customer" | "agent";
-  text: string;
-}
-
 // Conservative production list-price estimates (USD per 1M tokens) converted to INR @ ₹85/USD.
-// Free tiers cost ₹0 during prototyping; we still report estimated production unit cost for Ritu's <₹10 budget check.
 const USD_TO_INR = 85;
 const COST_RATES_USD_PER_M = {
   gemini: { input: 0.15, output: 0.6 },
   groq: { input: 0.59, output: 0.79 },
 };
+
+class ProviderHttpError extends Error {
+  status: number;
+  retryAfterMs: number | null;
+  constructor(message: string, status: number, retryAfterMs: number | null) {
+    super(message);
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
 
 function estimateCostInr(
   provider: "gemini" | "groq",
@@ -74,77 +78,39 @@ function extractJsonObject(raw: string): unknown {
   return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
 }
 
-async function callGemini(
-  systemPrompt: string,
-  userPrompt: string,
-  apiKey: string,
-  model: string
-): Promise<LlmCallResult> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
-
-    if (!res.ok) {
-      const body = await res.text();
-      throw new Error(`Gemini HTTP ${res.status}: ${body.slice(0, 200)}`);
-    }
-
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    const parsed = AgentLlmOutputSchema.parse(extractJsonObject(text));
-    const inputTokens = data.usageMetadata?.promptTokenCount ?? 300;
-    const outputTokens = data.usageMetadata?.candidatesTokenCount ?? 90;
-
-    return {
-      output: parsed,
-      provider: "gemini",
-      model,
-      inputTokens,
-      outputTokens,
-      estimatedCostInr: estimateCostInr("gemini", inputTokens, outputTokens),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+function parseRetryAfterMs(headerVal: string | null): number | null {
+  if (!headerVal) return null;
+  const sec = Number(headerVal.trim());
+  if (Number.isFinite(sec) && sec >= 0) return Math.min(sec * 1000, 5_000);
+  const dateMs = Date.parse(headerVal.trim());
+  return Number.isNaN(dateMs) ? null : Math.min(Math.max(dateMs - Date.now(), 0), 5_000);
 }
 
-async function callGroq(
-  systemPrompt: string,
-  userPrompt: string,
-  apiKey: string,
-  model: string
-): Promise<LlmCallResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
+async function requestProvider(params: {
+  provider: "groq" | "gemini";
+  model: string;
+  apiKey: string;
+  systemPrompt: string;
+  userPrompt: string;
+}): Promise<LlmCallResult> {
+  const { provider, model, apiKey, systemPrompt, userPrompt } = params;
+  const isGemini = provider === "gemini";
+  const url = isGemini
+    ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`
+    : "https://api.groq.com/openai/v1/chat/completions";
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (!isGemini) headers.Authorization = `Bearer ${apiKey}`;
+
+  const body = isGemini
+    ? {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
+      }
+    : {
         model,
         temperature: 0.1,
         response_format: { type: "json_object" },
@@ -152,35 +118,64 @@ async function callGroq(
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
-      }),
+      };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {
-      const body = await res.text();
-      throw new Error(`Groq HTTP ${res.status}: ${body.slice(0, 200)}`);
+      const errBody = await res.text();
+      const label = isGemini ? "Gemini" : "Groq";
+      throw new ProviderHttpError(
+        `${label} HTTP ${res.status}: ${errBody.slice(0, 200)}`,
+        res.status,
+        parseRetryAfterMs(res.headers.get("retry-after"))
+      );
     }
 
     const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
-    const text = data.choices?.[0]?.message?.content ?? "";
-    const parsed = AgentLlmOutputSchema.parse(extractJsonObject(text));
-    const inputTokens = data.usage?.prompt_tokens ?? 300;
-    const outputTokens = data.usage?.completion_tokens ?? 90;
+
+    const text = isGemini
+      ? (data.candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      : (data.choices?.[0]?.message?.content ?? "");
+    const inputTokens = isGemini
+      ? (data.usageMetadata?.promptTokenCount ?? 300)
+      : (data.usage?.prompt_tokens ?? 300);
+    const outputTokens = isGemini
+      ? (data.usageMetadata?.candidatesTokenCount ?? 90)
+      : (data.usage?.completion_tokens ?? 90);
 
     return {
-      output: parsed,
-      provider: "groq",
+      output: AgentLlmOutputSchema.parse(extractJsonObject(text)),
+      provider,
       model,
       inputTokens,
       outputTokens,
-      estimatedCostInr: estimateCostInr("groq", inputTokens, outputTokens),
+      estimatedCostInr: estimateCostInr(provider, inputTokens, outputTokens),
     };
   } finally {
     clearTimeout(timer);
   }
 }
+
+const FALLBACK_REPLIES: Record<SupportedLanguage, string> = {
+  en: "Sorry, I am handing this over to our operations team so someone can assist you right away.",
+  hinglish: "Maaf kijiye, main yeh chat hamari operations team ko hand over kar raha hoon.",
+  hi: "माफ़ कीजिए, मैं अभी आपकी मदद हमारी टीम को सौंप रहा हूँ।",
+  ta: "மன்னிக்கவும், இதை எங்கள் குழுவிடம் ஒப்படைக்கிறேன்.",
+};
 
 export async function callStructuredLlm(params: {
   systemPrompt: string;
@@ -188,86 +183,85 @@ export async function callStructuredLlm(params: {
   fallbackLanguage: SupportedLanguage;
   preferredProvider?: "gemini" | "groq";
 }): Promise<LlmCallResult> {
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  const groqKey = process.env.GROQ_API_KEY?.trim();
+  const keys = {
+    groq: process.env.GROQ_API_KEY?.trim(),
+    gemini: process.env.GEMINI_API_KEY?.trim(),
+  };
 
-  // Live benchmark (2026-12-24): Groq qwen3.8-27b responded in ~138ms and gpt-oss-120b in ~276ms,
-  // while gemini-3.5-flash-lite took ~3.3s and gemini-flash-latest spiked 503.
-  // Defaulting to Groq primary -> Gemini fallback gives fast eval responses + cross-provider resilience.
-  const groqCandidates = [
-    ...new Set(
-      [
-        process.env.GROQ_MODEL?.trim(),
-        "qwen/qwen3.8-27b",
-        "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b",
-      ].filter((m): m is string => Boolean(m))
-    ),
-  ];
-
-  const geminiCandidates = [
-    ...new Set(
-      [
-        process.env.GEMINI_MODEL?.trim(),
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-      ].filter((m): m is string => Boolean(m))
-    ),
-  ];
+  const candidates: Record<"groq" | "gemini", string[]> = {
+    groq: [
+      ...new Set(
+        [
+          process.env.GROQ_MODEL?.trim(),
+          "qwen/qwen3.8-27b",
+          "openai/gpt-oss-120b",
+          "openai/gpt-oss-20b",
+        ].filter((m): m is string => Boolean(m))
+      ),
+    ],
+    gemini: [
+      ...new Set(
+        [
+          process.env.GEMINI_MODEL?.trim(),
+          "gemini-3.5-flash-lite",
+          "gemini-3.1-flash-lite",
+        ].filter((m): m is string => Boolean(m))
+      ),
+    ],
+  };
 
   const order: Array<"groq" | "gemini"> =
     params.preferredProvider === "gemini" ? ["gemini", "groq"] : ["groq", "gemini"];
 
   const errors: string[] = [];
-  const maxPasses = 2;
+  const rateLimitedProviders = new Set<"groq" | "gemini">();
+  let nextRetryWaitMs = 900;
 
-  for (let pass = 1; pass <= maxPasses; pass++) {
+  for (let pass = 1; pass <= 2; pass++) {
     let sawTransient = false;
 
     for (const provider of order) {
-      if (provider === "groq" && groqKey) {
-        for (const model of groqCandidates) {
-          try {
-            return await callGroq(params.systemPrompt, params.userPrompt, groqKey, model);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            errors.push(`pass${pass} groq:${model} -> ${msg}`);
-            // Groq rate limits are org-wide; jump straight to Gemini instead of burning more 429s.
-            if (/HTTP 429/.test(msg)) {
-              sawTransient = true;
+      const apiKey = keys[provider];
+      if (!apiKey || (pass > 1 && rateLimitedProviders.has(provider))) continue;
+
+      for (const model of candidates[provider]) {
+        try {
+          return await requestProvider({
+            provider,
+            model,
+            apiKey,
+            systemPrompt: params.systemPrompt,
+            userPrompt: params.userPrompt,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          errors.push(`pass${pass} ${provider}:${model} -> ${msg}`);
+
+          if (err instanceof ProviderHttpError && err.status === 429) {
+            sawTransient = true;
+            if (err.retryAfterMs !== null) {
+              nextRetryWaitMs = Math.max(nextRetryWaitMs, err.retryAfterMs);
+            }
+            if (provider === "groq") {
+              rateLimitedProviders.add("groq");
               break;
             }
-            if (/HTTP 5\d\d|aborted|timeout/i.test(msg)) sawTransient = true;
-          }
-        }
-      }
-      if (provider === "gemini" && geminiKey) {
-        for (const model of geminiCandidates) {
-          try {
-            return await callGemini(params.systemPrompt, params.userPrompt, geminiKey, model);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            errors.push(`pass${pass} gemini:${model} -> ${msg}`);
-            if (/HTTP 429|HTTP 5\d\d|aborted|timeout/i.test(msg)) sawTransient = true;
+          } else if (/HTTP 5\d\d|aborted|timeout/i.test(msg)) {
+            sawTransient = true;
           }
         }
       }
     }
 
-    if (!sawTransient || pass === maxPasses) break;
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    if (!sawTransient || pass === 2) break;
+    await new Promise((resolve) => setTimeout(resolve, nextRetryWaitMs));
   }
 
   return {
     output: {
       intent: "clarify",
       language: params.fallbackLanguage,
-      reply:
-        params.fallbackLanguage === "hi"
-          ? "माफ़ कीजिए, मैं अभी आपकी मदद हमारी टीम को सौंप रहा हूँ।"
-          : params.fallbackLanguage === "ta"
-            ? "மன்னிக்கவும், இதை எங்கள் குழுவிடம் ஒப்படைக்கிறேன்."
-            : "Sorry, I am handing this over to our operations team so someone can assist you right away.",
+      reply: FALLBACK_REPLIES[params.fallbackLanguage],
       needs_human: true,
     },
     provider: "fallback",

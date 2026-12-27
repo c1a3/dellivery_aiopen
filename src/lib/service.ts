@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lte } from "drizzle-orm";
+import { and, desc, eq, lte } from "drizzle-orm";
 import {
   brandConfigs,
   conversations,
@@ -410,43 +410,52 @@ export async function handleIncomingCustomerMessage(params: {
     tms,
   });
 
-  await db.insert(messages).values({
+  const baseMs = Date.now();
+  const replyRows = turn.replies.map((text, i) => ({
     id: makeId("msg"),
     conversationId: conv.id,
-    sender: "customer",
-    text: params.text,
-    maskedText: turn.maskedCustomerText,
-    provider: "customer",
-  });
-
-  for (let i = 0; i < turn.replies.length; i++) {
-    await db.insert(messages).values({
+    sender: "agent" as const,
+    text,
+    maskedText: turn.maskedReplies[i] ?? null,
+    provider: turn.provider,
+    createdAt: new Date(baseMs + i + 1),
+  }));
+  await db.insert(messages).values([
+    {
       id: makeId("msg"),
       conversationId: conv.id,
-      sender: "agent",
-      text: turn.replies[i],
-      maskedText: turn.maskedReplies[i] ?? null,
-      provider: turn.provider,
-    });
-  }
+      sender: "customer",
+      text: params.text,
+      maskedText: turn.maskedCustomerText,
+      provider: "customer",
+      createdAt: new Date(baseMs),
+    },
+    ...replyRows,
+  ]);
 
-  for (const evt of turn.timelineEvents) {
-    await db.insert(timelineEvents).values({
-      id: makeId("evt"),
-      shipmentId: s.id,
-      tenantHash: s.tenantHash,
-      awb: s.awb,
-      conversationId: conv.id,
-      eventType: evt.eventType,
-      summary: evt.summary,
-      metadataJson: evt.metadata ?? {},
-    });
+  if (turn.timelineEvents.length > 0) {
+    await db.insert(timelineEvents).values(
+      turn.timelineEvents.map((evt) => ({
+        id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
+        awb: s.awb,
+        conversationId: conv.id,
+        eventType: evt.eventType,
+        summary: evt.summary,
+        metadataJson: evt.metadata ?? {},
+      }))
+    );
   }
 
   if (turn.optedOutShipment) {
     await db
       .update(shipments)
-      .set({ optedOut: true, tmsStatus: "closed", updatedAt: new Date() })
+      .set({
+        optedOut: true,
+        tmsStatus: turn.optOutWriteFailed ? "open" : "closed",
+        updatedAt: new Date(),
+      })
       .where(eq(shipments.id, s.id));
   } else if (turn.resolved && turn.nextOutcomeAction && turn.nextOutcomeAction !== "close_politely") {
     await db
@@ -462,6 +471,7 @@ export async function handleIncomingCustomerMessage(params: {
       state: turn.nextState,
       outcomeAction: turn.nextOutcomeAction,
       pendingActionJson: turn.nextPendingAction,
+      humanTakeover: turn.optOutWriteFailed ? true : conv.humanTakeover,
       resolvedAt: turn.resolved ? conv.resolvedAt ?? new Date() : conv.resolvedAt,
       totalInputTokens: conv.totalInputTokens + turn.inputTokens,
       totalOutputTokens: conv.totalOutputTokens + turn.outputTokens,
@@ -657,4 +667,28 @@ export async function getLiveMetrics(sourceFilter?: string, db = getDb()) {
   };
 }
 
-export { isNull };
+export async function spawnSandboxNdrForOps(params: {
+  reason_code: string;
+  language?: string;
+  customer_name?: string;
+}): Promise<{ awb?: string; conversationId?: string; created?: Record<string, unknown> }> {
+  const apiKey = process.env.TMS_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("TMS_API_KEY not configured");
+  }
+  const tms = createServerTmsClient(apiKey);
+  const created = await tms.createSandboxNdr(params);
+  const awb =
+    typeof created.awb === "string"
+      ? created.awb
+      : typeof (created.ndr as Record<string, unknown> | undefined)?.awb === "string"
+        ? String((created.ndr as Record<string, unknown>).awb)
+        : null;
+
+  if (!awb) return { created };
+
+  const ndr = (await tms.getNdrByAwb(awb)) ?? (created as unknown as TmsNdrEvent);
+  const shipment = await upsertShipmentFromNdr(ndr, "ops", undefined, apiKey);
+  const started = await startConversationForShipment({ shipment, source: "ops" });
+  return { awb: shipment.awb, conversationId: started.conversationId };
+}

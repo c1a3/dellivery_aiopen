@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { brandConfigs, getDb } from "@/db";
+import { isAuthorizedSyncRequest } from "@/lib/auth";
 import { ensureBrandDefaults } from "@/lib/service";
 
 export async function GET() {
@@ -28,6 +29,9 @@ const UpdateBrandSchema = z.object({
 });
 
 export async function PATCH(req: NextRequest) {
+  if (!isAuthorizedSyncRequest(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   try {
     const body = UpdateBrandSchema.parse(await req.json());
     const db = getDb();

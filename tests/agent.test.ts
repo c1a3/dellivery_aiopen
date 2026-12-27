@@ -522,4 +522,71 @@ describe("Conversation agent state machine", () => {
     expect(sunReply.replies[0]).toContain("रविवार");
     expect(sunReply.replies[0]).not.toContain("re-attempts are not allowed");
   });
+
+  it("blocks stale pendingAction confirmation when OPEN, masks courierRemark, keeps EN lang, and flags optOut write failure", async () => {
+    let seenPrompt = "";
+    const { tms, calls } = makeMockTms();
+    const driftLlm: LlmRunner = async (p) => {
+      seenPrompt = p.userPrompt;
+      return {
+        output: {
+          intent: "confirm",
+          language: "hinglish",
+          reply: "Samajh gaya",
+          needs_human: false,
+        },
+        provider: "groq",
+        model: "mock",
+        inputTokens: 10,
+        outputTokens: 10,
+        estimatedCostInr: 0,
+      };
+    };
+
+    const res = await processCustomerTurn({
+      shipment: { ...baseShipment, courierRemark: "Call 9876543210 at gate" },
+      conversation: {
+        id: "c9",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: { type: "rto", reason: "stale" },
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "Yes maybe, let me ask my wife first",
+      tms,
+      llmRunner: driftLlm,
+    });
+    expect(seenPrompt).not.toContain("9876543210");
+    expect(res.nextLanguage).toBe("en");
+    expect(res.replies[0]).not.toContain("Samajh gaya");
+    expect(calls).toHaveLength(0);
+
+    const failTms = new TmsClient({
+      baseUrl: "https://tms.test",
+      apiKey: "key-optout-fail",
+      fetchImpl: async () => new Response("bad", { status: 400 }),
+      outbox: createInMemoryOutbox(),
+      onLog: () => {},
+    });
+    const optOutRes = await processCustomerTurn({
+      shipment: baseShipment,
+      conversation: {
+        id: "c10",
+        awb: baseShipment.awb,
+        language: "en",
+        state: "OPEN",
+        outcomeAction: null,
+        pendingAction: null,
+        humanTakeover: false,
+      },
+      history: [],
+      customerText: "STOP",
+      tms: failTms,
+    });
+    expect(optOutRes.optedOutShipment).toBe(true);
+    expect(optOutRes.optOutWriteFailed).toBe(true);
+  });
 });

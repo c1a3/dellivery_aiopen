@@ -83,12 +83,27 @@ export function OpsConsole() {
   const [langFilter, setLangFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const [showSpawn, setShowSpawn] = useState(false);
   const [spawnReason, setSpawnReason] = useState("CUSTOMER_NOT_REACHABLE");
   const [spawnLang, setSpawnLang] = useState("en");
 
-  const loadData = useCallback(async () => {
+  const loadMetrics = useCallback(async () => {
+    const mQs = sourceFilter !== "all" ? `?source=${sourceFilter}` : "";
+    const metRes = await fetch(`/api/metrics${mQs}`);
+    if (!metRes.ok) {
+      throw new Error((await metRes.text()) || `Metrics request failed (HTTP ${metRes.status})`);
+    }
+    setMetrics((await metRes.json()) as Metrics);
+  }, [sourceFilter]);
+
+  const loadConversations = useCallback(async () => {
     setLoading(true);
     try {
       const qs = new URLSearchParams();
@@ -97,23 +112,14 @@ export function OpsConsole() {
       if (brandFilter !== "all") qs.set("brand", brandFilter);
       if (langFilter !== "all") qs.set("language", langFilter);
       if (sourceFilter !== "all") qs.set("source", sourceFilter);
-      if (search.trim()) qs.set("q", search.trim());
+      if (debouncedSearch) qs.set("q", debouncedSearch);
 
-      const mQs = sourceFilter !== "all" ? `?source=${sourceFilter}` : "";
-      const [convRes, metRes] = await Promise.all([
-        fetch(`/api/conversations?${qs.toString()}`),
-        fetch(`/api/metrics${mQs}`),
-      ]);
-
-      if (!convRes.ok || !metRes.ok) {
-        const errText = await convRes.text();
-        throw new Error(errText || "Failed to load data from database");
+      const convRes = await fetch(`/api/conversations?${qs.toString()}`);
+      if (!convRes.ok) {
+        throw new Error((await convRes.text()) || `Queue request failed (HTTP ${convRes.status})`);
       }
-
       const convJson = (await convRes.json()) as { conversations: ConversationRow[] };
-      const metJson = (await metRes.json()) as Metrics;
       setRows(convJson.conversations);
-      setMetrics(metJson);
     } catch (err) {
       setBanner({
         kind: "err",
@@ -122,11 +128,31 @@ export function OpsConsole() {
     } finally {
       setLoading(false);
     }
-  }, [stateFilter, reasonFilter, brandFilter, langFilter, sourceFilter, search]);
+  }, [stateFilter, reasonFilter, brandFilter, langFilter, sourceFilter, debouncedSearch]);
+
+  const loadData = useCallback(async () => {
+    try {
+      await Promise.all([loadConversations(), loadMetrics()]);
+    } catch (err) {
+      setBanner({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Failed to load metrics",
+      });
+    }
+  }, [loadConversations, loadMetrics]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadConversations();
+  }, [loadConversations]);
+
+  useEffect(() => {
+    void loadMetrics().catch((err) =>
+      setBanner({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Failed to load metrics",
+      })
+    );
+  }, [loadMetrics]);
 
   async function handleSyncTms() {
     setBusyAction("sync");

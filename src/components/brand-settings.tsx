@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Save } from "lucide-react";
+import { updateBrandPolicyAction } from "@/app/actions";
 import { AppShell } from "./app-shell";
 
 interface BrandRow {
@@ -52,15 +53,16 @@ export function BrandSettings() {
     setSavingBrand(row.brand);
     setStatusMsg(null);
     try {
-      const res = await fetch("/api/brands", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(row),
+      const res = await updateBrandPolicyAction({
+        ...row,
+        languages: row.languages as Array<"en" | "hinglish" | "hi" | "ta">,
       });
-      if (!res.ok) throw new Error("Save failed");
+      if (!res.ok) throw new Error(res.error || "Save failed");
       setStatusMsg(`Saved policy for ${row.brand}.`);
-    } catch {
-      setStatusMsg(`Failed to save policy for ${row.brand}.`);
+    } catch (err) {
+      setStatusMsg(
+        `Failed to save policy for ${row.brand}: ${err instanceof Error ? err.message : "Save failed"}`
+      );
     } finally {
       setSavingBrand(null);
     }

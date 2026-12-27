@@ -1,13 +1,32 @@
 "use server";
 
+import { z } from "zod";
+import { brandConfigs, getDb } from "@/db";
 import {
-  createServerTmsClient,
   runReminderSweep,
-  startConversationForShipment,
+  spawnSandboxNdrForOps,
   syncOpenNdrsFromTms,
-  upsertShipmentFromNdr,
 } from "@/lib/service";
-import type { TmsNdrEvent } from "@/lib/tms";
+
+const SpawnSchema = z.object({
+  reason_code: z.enum([
+    "CUSTOMER_NOT_REACHABLE",
+    "ADDRESS_ISSUE",
+    "FUTURE_DELIVERY_REQUESTED",
+    "CUSTOMER_REFUSED",
+    "COD_NOT_READY",
+  ]),
+  language: z.enum(["en", "hi", "ta"]).optional(),
+});
+
+const BrandUpdateSchema = z.object({
+  brand: z.string().min(1),
+  tone: z.enum(["warm_concise", "formal", "friendly_casual"]),
+  allowedActions: z.array(z.string()),
+  languages: z.array(z.enum(["en", "hinglish", "hi", "ta"])),
+  allowPrepaid: z.boolean(),
+  maxReattemptDays: z.number().int().min(1).max(3),
+});
 
 export async function syncTmsAction(): Promise<{
   ok: boolean;
@@ -16,8 +35,7 @@ export async function syncTmsAction(): Promise<{
   error?: string;
 }> {
   try {
-    const res = await syncOpenNdrsFromTms({ limit: 15, maxPages: 1 });
-    return { ok: true, ...res };
+    return { ok: true, ...(await syncOpenNdrsFromTms({ limit: 15, maxPages: 1 })) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Sync failed" };
   }
@@ -30,8 +48,7 @@ export async function runRemindersAction(): Promise<{
   error?: string;
 }> {
   try {
-    const res = await runReminderSweep({ minAgeMinutes: 0 });
-    return { ok: true, ...res };
+    return { ok: true, ...(await runReminderSweep({ minAgeMinutes: 0 })) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Reminder sweep failed" };
   }
@@ -41,26 +58,36 @@ export async function spawnSandboxNdrAction(params: {
   reason_code: string;
   language: string;
 }): Promise<{ ok: boolean; awb?: string; conversationId?: string; error?: string }> {
-  const apiKey = process.env.TMS_API_KEY?.trim();
-  if (!apiKey) return { ok: false, error: "TMS_API_KEY not configured" };
-
   try {
-    const tms = createServerTmsClient(apiKey);
-    const created = await tms.createSandboxNdr(params);
-    const awb =
-      typeof created.awb === "string"
-        ? created.awb
-        : typeof (created.ndr as Record<string, unknown> | undefined)?.awb === "string"
-          ? String((created.ndr as Record<string, unknown>).awb)
-          : null;
-
-    if (!awb) return { ok: true };
-
-    const ndr = (await tms.getNdrByAwb(awb)) ?? (created as unknown as TmsNdrEvent);
-    const shipment = await upsertShipmentFromNdr(ndr, "ops", undefined, apiKey);
-    const started = await startConversationForShipment({ shipment, source: "ops" });
-    return { ok: true, awb: shipment.awb, conversationId: started.conversationId };
+    const parsed = SpawnSchema.parse(params);
+    return { ok: true, ...(await spawnSandboxNdrForOps(parsed)) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Spawn failed" };
+  }
+}
+
+export async function updateBrandPolicyAction(
+  input: z.infer<typeof BrandUpdateSchema>
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const body = BrandUpdateSchema.parse(input);
+    const db = getDb();
+    await db
+      .insert(brandConfigs)
+      .values({ ...body, updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: brandConfigs.brand,
+        set: {
+          tone: body.tone,
+          allowedActions: body.allowedActions,
+          languages: body.languages,
+          allowPrepaid: body.allowPrepaid,
+          maxReattemptDays: body.maxReattemptDays,
+          updatedAt: new Date(),
+        },
+      });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Save failed" };
   }
 }

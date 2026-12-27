@@ -47,7 +47,6 @@ interface ConvDetail {
     codAmount: number;
     customerName: string;
     customerPhoneMasked: string;
-    addressLine1: string;
     addressCity: string;
     addressPincode: string;
     tmsStatus: string;
@@ -212,7 +211,7 @@ export function ConversationWorkspace({ id }: { id: string }) {
     }
   }
 
-  async function runAction(payload: Record<string, unknown>, label: string) {
+  async function runAction(payload: Record<string, unknown>, label: string): Promise<boolean> {
     setBusy(label);
     setToast(null);
     try {
@@ -221,12 +220,14 @@ export function ConversationWorkspace({ id }: { id: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const j = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(j.error || `${label} failed`);
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(j.error || `${label} failed (HTTP ${res.status})`);
       setToast(`${label} completed.`);
       await load();
+      return true;
     } catch (err) {
       setToast(err instanceof Error ? err.message : `${label} failed`);
+      return false;
     } finally {
       setBusy(null);
     }
@@ -234,6 +235,12 @@ export function ConversationWorkspace({ id }: { id: string }) {
 
   async function triggerVoiceRescue() {
     if (!data?.shipment) return;
+    const ok = await runAction(
+      { type: "voice_rescue", note: "Played localized voice rescue script via browser Web Speech API" },
+      "Voice rescue"
+    );
+    if (!ok) return;
+
     const lang = data.conversation.language;
     const script =
       lang === "hi"
@@ -248,11 +255,6 @@ export function ConversationWorkspace({ id }: { id: string }) {
       utter.lang = lang === "hi" ? "hi-IN" : lang === "ta" ? "ta-IN" : "en-IN";
       window.speechSynthesis.speak(utter);
     }
-
-    await runAction(
-      { type: "voice_rescue", note: "Played localized voice rescue script via browser Web Speech API" },
-      "Voice rescue"
-    );
   }
 
   if (loading) {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { conversations, getDb, timelineEvents } from "@/db";
+import { isAuthorizedSyncRequest } from "@/lib/auth";
 import { makeId } from "@/lib/crypto";
 import { startConversationForShipment, upsertShipmentFromNdr } from "@/lib/service";
 import type { TmsNdrEvent } from "@/lib/tms";
@@ -9,6 +10,9 @@ export const maxDuration = 60;
 
 // Best-effort webhook receiver for ndr.created events (always paired with polling).
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedSyncRequest(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   try {
     const body = (await req.json()) as { event?: string; data?: TmsNdrEvent } & Partial<TmsNdrEvent>;
     const ndr = (body.data ?? body) as TmsNdrEvent;
