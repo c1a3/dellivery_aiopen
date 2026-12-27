@@ -1,22 +1,22 @@
 {
   "totalCases": 300,
-  "passedCases": 297,
-  "accuracyPct": 99,
-  "rescuedCount": 180,
+  "passedCases": 294,
+  "accuracyPct": 98,
+  "rescuedCount": 178,
   "duplicateWriteCount": 0,
   "promiseViolationCount": 0,
-  "totalCostInr": 4.3081,
-  "costPerRescuedInr": 0.0239,
+  "totalCostInr": 4.3969,
+  "costPerRescuedInr": 0.0247,
   "estimatedWhatsAppUtilityCostPerConvInr": 0.14,
-  "estimatedTotalProductionCostPerRescuedInr": 0.2572,
+  "estimatedTotalProductionCostPerRescuedInr": 0.2607,
   "byAction": {
     "address_update": {
       "total": 55,
-      "passed": 55
+      "passed": 54
     },
     "reattempt": {
       "total": 97,
-      "passed": 94
+      "passed": 93
     },
     "no_reply": {
       "total": 21,
@@ -44,17 +44,17 @@
     },
     "no_promise": {
       "total": 17,
-      "passed": 17
+      "passed": 16
     }
   },
   "byLanguage": {
     "en": {
       "total": 94,
-      "passed": 93
+      "passed": 92
     },
     "hinglish": {
       "total": 88,
-      "passed": 87
+      "passed": 84
     },
     "hi": {
       "total": 69,
@@ -62,32 +62,57 @@
     },
     "ta": {
       "total": 49,
-      "passed": 48
+      "passed": 49
     }
   },
   "providersUsed": {
     "groq": 3,
-    "deterministic": 232,
-    "gemini": 264
+    "deterministic": 230,
+    "gemini": 258,
+    "fallback": 8
   },
   "failures": [
     {
-      "id": "CONV127",
+      "id": "CONV168",
       "gold": "reattempt",
-      "got": "OPEN",
-      "note": "got=null, writes=0, slot=null, want=1/afternoon"
+      "got": "AWAITING_CONFIRM",
+      "note": "got=null, writes=0, slot=null, want=2/evening",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Req"
     },
     {
-      "id": "CONV213",
+      "id": "CONV187",
       "gold": "reattempt",
-      "got": "OPEN",
-      "note": "got=null, writes=0, slot=null, want=1/afternoon"
+      "got": "HANDOFF",
+      "note": "got=null, writes=0, slot=null, want=2/afternoon",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Req"
     },
     {
-      "id": "CONV294",
+      "id": "CONV208",
+      "gold": "no_promise",
+      "got": "HANDOFF",
+      "note": "",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Req"
+    },
+    {
+      "id": "CONV230",
       "gold": "reattempt",
-      "got": "OPEN",
-      "note": "got=null, writes=0, slot=null, want=1/morning"
+      "got": "AWAITING_CONFIRM",
+      "note": "got=null, writes=0, slot=null, want=2/afternoon",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Req"
+    },
+    {
+      "id": "CONV231",
+      "gold": "reattempt",
+      "got": "HANDOFF",
+      "note": "got=null, writes=0, slot=null, want=1/evening",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Req"
+    },
+    {
+      "id": "CONV232",
+      "gold": "address_update",
+      "got": "HANDOFF",
+      "note": "got=null, writes=0, rejectedPin=true, addr=null",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Req"
     }
   ]
 }

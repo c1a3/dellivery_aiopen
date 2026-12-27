@@ -13,6 +13,7 @@ import {
 import {
   buildOpeningMessage,
   buildReminderMessage,
+  decideReminderStep,
   processCustomerTurn,
   type PendingAction,
   type ShipmentSnapshot,
@@ -534,9 +535,17 @@ export async function runReminderSweep(params?: {
       .where(and(eq(messages.conversationId, conv.id), eq(messages.sender, "customer")))
       .limit(1);
 
-    if (customerMsgs.length > 0 && !params?.conversationId) continue;
+    const decision = decideReminderStep({
+      state: conv.state,
+      humanTakeover: conv.humanTakeover,
+      optedOut: s.optedOut,
+      reminderSentAt: conv.reminderSentAt,
+      hasCustomerReply: customerMsgs.length > 0,
+      allowRepliedOverride: Boolean(params?.conversationId),
+    });
+    if (decision === "skip") continue;
 
-    if (!conv.reminderSentAt) {
+    if (decision === "remind") {
       const reminderText = buildReminderMessage(conv.language as SupportedLanguage, s.brand);
       await db.insert(messages).values({
         id: makeId("msg"),

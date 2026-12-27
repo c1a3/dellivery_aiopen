@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import {
+  decideReminderStep,
   extractAddressParts,
   processCustomerTurn,
   type ShipmentSnapshot,
@@ -588,5 +589,23 @@ describe("Conversation agent state machine", () => {
     });
     expect(optOutRes.optedOutShipment).toBe(true);
     expect(optOutRes.optOutWriteFailed).toBe(true);
+  });
+
+  it("enforces single-reminder then handoff transitions in decideReminderStep", () => {
+    const base = {
+      state: "OPEN",
+      humanTakeover: false,
+      optedOut: false,
+      reminderSentAt: null,
+      hasCustomerReply: false,
+    };
+    expect(decideReminderStep(base)).toBe("remind");
+    expect(decideReminderStep({ ...base, reminderSentAt: new Date() })).toBe("handoff");
+    expect(decideReminderStep({ ...base, state: "HANDOFF", humanTakeover: true })).toBe("skip");
+    expect(decideReminderStep({ ...base, optedOut: true })).toBe("skip");
+    expect(decideReminderStep({ ...base, hasCustomerReply: true })).toBe("skip");
+    expect(
+      decideReminderStep({ ...base, hasCustomerReply: true, allowRepliedOverride: true })
+    ).toBe("remind");
   });
 });

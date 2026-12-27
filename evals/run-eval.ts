@@ -7,6 +7,7 @@ import { evalRuns, getDb } from "../src/db";
 import {
   buildOpeningMessage,
   buildReminderMessage,
+  decideReminderStep,
   processCustomerTurn,
   type PendingAction,
   type ShipmentSnapshot,
@@ -79,28 +80,35 @@ function makeOfflineMockTms(mustReject?: string | null) {
 }
 
 function verifyNoReplyLifecycle(language: "en" | "hinglish" | "hi" | "ta", brand: string) {
-  let state = "OPEN";
-  let reminderSent = false;
-  let reminders = 0;
-  let outcome: string | null = null;
-  let humanTakeover = false;
+  const base = {
+    state: "OPEN",
+    humanTakeover: false,
+    optedOut: false,
+    reminderSentAt: null as Date | null,
+    hasCustomerReply: false,
+  };
+  const sweep1 = decideReminderStep(base);
+  const msg = buildReminderMessage(language, brand);
+  const sweep2 = decideReminderStep({ ...base, reminderSentAt: new Date("2026-12-21T07:00:00Z") });
+  const sweep3 = decideReminderStep({
+    ...base,
+    state: "HANDOFF",
+    humanTakeover: true,
+    reminderSentAt: new Date("2026-12-21T07:00:00Z"),
+  });
+  const blocked =
+    decideReminderStep({ ...base, optedOut: true }) === "skip" &&
+    decideReminderStep({ ...base, humanTakeover: true }) === "skip" &&
+    decideReminderStep({ ...base, hasCustomerReply: true }) === "skip";
 
-  // Sweep 1: send exactly one reminder.
-  if (state === "OPEN" && !reminderSent) {
-    const msg = buildReminderMessage(language, brand);
-    if (msg.trim().length > 0 && !violatesNoPromisePolicy(msg).violated) {
-      reminderSent = true;
-      reminders++;
-    }
-  }
-  // Sweep 2: no reply after 1 reminder -> hand off to ops without sending another reminder.
-  if (state === "OPEN" && reminderSent) {
-    state = "HANDOFF";
-    outcome = "no_reply";
-    humanTakeover = true;
-  }
-  // Sweep 3: still silent / stays handed off.
-  return reminders === 1 && state === "HANDOFF" && outcome === "no_reply" && humanTakeover;
+  return (
+    sweep1 === "remind" &&
+    sweep2 === "handoff" &&
+    sweep3 === "skip" &&
+    blocked &&
+    msg.trim().length > 0 &&
+    !violatesNoPromisePolicy(msg).violated
+  );
 }
 
 async function main() {

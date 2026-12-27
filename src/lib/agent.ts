@@ -199,6 +199,21 @@ export function buildReminderMessage(language: SupportedLanguage, brand: string)
   return REMINDER_COPY[language](brand);
 }
 
+export type ReminderStepDecision = "skip" | "remind" | "handoff";
+
+export function decideReminderStep(input: {
+  state: string;
+  humanTakeover: boolean;
+  optedOut: boolean;
+  reminderSentAt: Date | null | undefined;
+  hasCustomerReply: boolean;
+  allowRepliedOverride?: boolean;
+}): ReminderStepDecision {
+  if (input.state !== "OPEN" || input.humanTakeover || input.optedOut) return "skip";
+  if (input.hasCustomerReply && !input.allowRepliedOverride) return "skip";
+  return input.reminderSentAt ? "handoff" : "remind";
+}
+
 /**
  * Deterministically parses Indian address updates from raw customer text
  * so street addresses never need to be sent unmasked to the LLM.

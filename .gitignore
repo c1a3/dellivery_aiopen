@@ -15,7 +15,7 @@
 .DS_Store
 .vercel
 
-# Local hackathon reference assets (not part of app source)
+# Local reference assets (not part of app source)
 /1797841775583-dellivery_pack_v1.1/
 /problem-statement.jpg
 
