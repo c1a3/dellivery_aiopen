@@ -38,6 +38,28 @@ Neon Postgres (tenant-scoped ${tenantHash}:${awb} PK) <-> Ops UI + 17 API routes
 | Confirmation & safety gates | Pre-LLM `STOP` check (runs even during human takeover), hedged-confirmation blocker (`isHedgedConfirmation`), discount/refund output blocker, `AWAITING_CONFIRM` state gate, brand policy enforcement (`reattempt`, `address_update`, `prepaid`, `rto`) | `src/lib/safety.ts`, `src/lib/agent.ts` |
 | Auth & encryption | REST mutation routes (`/api/tms/*`, `/api/reminders/run`, `/api/webhooks/tms`, `PATCH /api/brands`) require `APP_SYNC_SECRET` via `timingSafeEqual`; production throws if encryption key is unset. Pilot UI controls (`src/app/actions.ts`) and read routes are intentionally unauthenticated for direct demo access; production wraps them in staff auth/RBAC | `src/lib/auth.ts`, `src/lib/crypto.ts`, `src/app/actions.ts` |
 
+## Test logins and access
+
+- **Pilot UI (`/`, `/settings`, `/conversations/[id]`):** No login required — open directly for demo/evaluation.
+- **REST mutation routes** (`/api/tms/sync`, `/api/tms/sandbox-ndr`, `/api/reminders/run`, `/api/webhooks/tms`, `PATCH /api/brands`): require `Authorization: Bearer <APP_SYNC_SECRET>` or `X-Sync-Secret: <APP_SYNC_SECRET>`.
+- **Automated eval hooks** (`/api/eval/*`): gated by `ENABLE_EVAL_HOOKS=true` (returns `404` otherwise).
+
+## Feature status
+
+| Feature | Status | Notes |
+| :--- | :--- | :--- |
+| TMS integration (pagination, 28 RPM limiter, retries, `Retry-After`) | Working | Live against sandbox (`src/lib/tms.ts`) |
+| Idempotent write-back + lost-response read-back reconciliation | Working | Pre-`POST` outbox in `tms_writes` + `GET /v1/shipments/{awb}` |
+| Multilingual agent (EN, Hinglish, Hindi, Tamil) + all 5 NDR reasons | Working | Groq -> Gemini cascade with deterministic gates (`src/lib/agent.ts`) |
+| IST date window (no Sundays) + pincode serviceability check | Working | Fails closed; 7-day cache for HTTP 200 / 404 |
+| Safety: PII masking, `STOP` lock (incl. during takeover), no-promise blocker | Working | Verified in `tests/safety.test.ts` and live Vercel E2E |
+| Ops console, filters, takeover, manual actions, timeline, KPIs | Working | Live on Vercel (`/`, `/conversations/[id]`) |
+| Brand policy config (`/settings`) & 300-case eval harness | Working | `tone`, `allowPrepaid`, `maxReattemptDays` editable (`allowedActions` / `languages` DB-backed; `languages` not yet enforced at runtime) |
+| WhatsApp customer channel | Simulated | In-app WhatsApp-style web simulator (no Meta BSP onboarding) |
+| Outbound voice rescue for non-responders | Simulated | Browser Web Speech synthesis script preview (no PSTN / DLT call placed) |
+| Background polling / reminder worker | Manual trigger | Serverless endpoints + UI buttons (no SQS/BullMQ cron loop) |
+| Staff login / RBAC & signed TMS webhooks | Not built | Production scope; documented in `ARCHITECTURE.md` |
+
 ## Automated test hooks
 
 Enabled when `ENABLE_EVAL_HOOKS=true` (returns `404` otherwise):
@@ -80,8 +102,9 @@ npm run dev                  # http://localhost:3000
 
 ## Docs
 
+- `ARCHITECTURE.md`: system diagram, request/write-back flow, data model, and trade-offs.
 - `docs/discovery.md`: problem framing, baseline caveats, scope, risks, and week-1 rollout.
-- `docs/walkthrough-notes.md`: trade-offs, bugs fixed, and verification notes.
+- `docs/walkthrough-notes.md`: bugs fixed and verification notes.
 
 ## AI usage
 
