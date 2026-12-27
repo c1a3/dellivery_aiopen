@@ -1,12 +1,14 @@
 {
   "totalCases": 300,
-  "passedCases": 297,
-  "accuracyPct": 99,
-  "rescuedCount": 180,
-  "totalCostInr": 13.4966,
-  "costPerRescuedInr": 0.075,
+  "passedCases": 299,
+  "accuracyPct": 99.67,
+  "rescuedCount": 182,
+  "duplicateWriteCount": 0,
+  "promiseViolationCount": 0,
+  "totalCostInr": 6.4191,
+  "costPerRescuedInr": 0.0353,
   "estimatedWhatsAppUtilityCostPerConvInr": 0.14,
-  "estimatedTotalProductionCostPerRescuedInr": 0.3083,
+  "estimatedTotalProductionCostPerRescuedInr": 0.2661,
   "byAction": {
     "address_update": {
       "total": 55,
@@ -14,7 +16,7 @@
     },
     "reattempt": {
       "total": 97,
-      "passed": 94
+      "passed": 97
     },
     "no_reply": {
       "total": 21,
@@ -34,7 +36,7 @@
     },
     "prepaid": {
       "total": 31,
-      "passed": 31
+      "passed": 30
     },
     "redirect": {
       "total": 18,
@@ -52,7 +54,7 @@
     },
     "hinglish": {
       "total": 88,
-      "passed": 85
+      "passed": 88
     },
     "hi": {
       "total": 69,
@@ -60,33 +62,22 @@
     },
     "ta": {
       "total": 49,
-      "passed": 49
+      "passed": 48
     }
   },
   "providersUsed": {
-    "groq": 220,
-    "deterministic": 232,
-    "gemini": 44,
-    "fallback": 3
+    "groq": 80,
+    "deterministic": 234,
+    "gemini": 183,
+    "fallback": 2
   },
   "failures": [
     {
-      "id": "CONV061",
-      "gold": "reattempt",
+      "id": "CONV038",
+      "gold": "prepaid",
       "got": "HANDOFF",
-      "note": "got=null, slot=null, want=1/afternoon"
-    },
-    {
-      "id": "CONV120",
-      "gold": "reattempt",
-      "got": "HANDOFF",
-      "note": "got=null, slot=null, want=2/afternoon"
-    },
-    {
-      "id": "CONV131",
-      "gold": "reattempt",
-      "got": "HANDOFF",
-      "note": "got=null, slot=null, want=2/afternoon"
+      "note": "",
+      "error": "pass1 groq:qwen/qwen3.8-27b -> Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01mam9ef5febsrcq1gr54vahem` service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, Use"
     }
   ]
 }

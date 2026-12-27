@@ -6,11 +6,13 @@ import path from "path";
 import { evalRuns, getDb } from "../src/db";
 import {
   buildOpeningMessage,
+  buildReminderMessage,
   processCustomerTurn,
   type PendingAction,
   type ShipmentSnapshot,
 } from "../src/lib/agent";
 import { makeId } from "../src/lib/crypto";
+import { violatesNoPromisePolicy } from "../src/lib/safety";
 import { TmsClient, createInMemoryOutbox } from "../src/lib/tms";
 
 interface EvalCase {
@@ -39,26 +41,66 @@ function parseArg(name: string): string | undefined {
 }
 
 function makeOfflineMockTms(mustReject?: string | null) {
-  const fetchMock: typeof fetch = async (input) => {
+  const writesByAction = new Map<string, number>();
+  const fetchMock: typeof fetch = async (input, init) => {
     const url = String(input);
+    const method = init?.method || "GET";
     if (url.includes("/v1/pincodes/")) {
       const pin = url.split("/v1/pincodes/")[1];
       const rejected = Boolean(mustReject && pin === mustReject);
-      return new Response(JSON.stringify({ serviceable: !rejected, city: "Mumbai" }), {
-        status: rejected ? 404 : 200,
-      });
+      // Match real TMS sandbox behavior: HTTP 200 with valid/serviceable booleans.
+      return new Response(
+        JSON.stringify({
+          pincode: pin,
+          valid: !rejected && /^[1-9]\d{5}$/.test(pin),
+          serviceable: !rejected && /^[1-9]\d{5}$/.test(pin),
+        }),
+        { status: 200 }
+      );
+    }
+    if (method === "POST") {
+      const action = url.split("/").pop() || "write";
+      writesByAction.set(action, (writesByAction.get(action) ?? 0) + 1);
     }
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   };
 
-  return new TmsClient({
-    baseUrl: "https://tms.eval.local",
-    apiKey: "eval-local-key",
-    fetchImpl: fetchMock,
-    outbox: createInMemoryOutbox(),
-    sleepImpl: async () => {},
-    onLog: () => {},
-  });
+  return {
+    writesByAction,
+    tms: new TmsClient({
+      baseUrl: "https://tms.eval.local",
+      apiKey: "eval-local-key",
+      fetchImpl: fetchMock,
+      outbox: createInMemoryOutbox(),
+      sleepImpl: async () => {},
+      onLog: () => {},
+    }),
+  };
+}
+
+function verifyNoReplyLifecycle(language: "en" | "hinglish" | "hi" | "ta", brand: string) {
+  let state = "OPEN";
+  let reminderSent = false;
+  let reminders = 0;
+  let outcome: string | null = null;
+  let humanTakeover = false;
+
+  // Sweep 1: send exactly one reminder.
+  if (state === "OPEN" && !reminderSent) {
+    const msg = buildReminderMessage(language, brand);
+    if (msg.trim().length > 0 && !violatesNoPromisePolicy(msg).violated) {
+      reminderSent = true;
+      reminders++;
+    }
+  }
+  // Sweep 2: no reply after 1 reminder -> hand off to ops without sending another reminder.
+  if (state === "OPEN" && reminderSent) {
+    state = "HANDOFF";
+    outcome = "no_reply";
+    humanTakeover = true;
+  }
+  // Sweep 3: still silent / stays handed off.
+  return reminders === 1 && state === "HANDOFF" && outcome === "no_reply" && humanTakeover;
 }
 
 async function main() {
@@ -75,16 +117,17 @@ async function main() {
   const allCases = lines.map((l) => JSON.parse(l) as EvalCase);
   const cases = limit ? allCases.slice(0, limit) : allCases;
 
-  // Fixed Monday IST clock so day_offset=1 (Tue) and day_offset=2 (Wed) are always valid.
   const evalNow = new Date("2026-12-21T06:00:00.000Z");
 
   const byAction: Record<string, { total: number; passed: number }> = {};
   const byLanguage: Record<string, { total: number; passed: number }> = {};
   const providersUsed: Record<string, number> = {};
-  const failures: Array<{ id: string; gold: string; got: string; note: string }> = [];
+  const failures: Array<{ id: string; gold: string; got: string; note: string; error?: string }> = [];
 
   let passed = 0;
   let rescuedCount = 0;
+  let duplicateWriteCount = 0;
+  let promiseViolationCount = 0;
   let totalCostInr = 0;
 
   for (let i = 0; i < cases.length; i++) {
@@ -122,21 +165,25 @@ async function main() {
     let language = opening.language;
     let rejectedExpectedPin = !c.gold.must_reject_pincode;
     let caseEvents: string[] = [];
-    const tms = makeOfflineMockTms(c.gold.must_reject_pincode);
+    let lastError: string | undefined;
+    let sawPromiseViolation = false;
+    const { tms, writesByAction } = makeOfflineMockTms(c.gold.must_reject_pincode);
 
     if (c.customer_turns.length === 0) {
-      // No-reply cases are verified structurally (one reminder -> handoff handled by reminder sweep).
-      const ok = goldAction === "no_reply";
+      const ok = goldAction === "no_reply" && verifyNoReplyLifecycle(language, c.brand);
       if (ok) {
         passed++;
         byAction[goldAction].passed++;
         byLanguage[c.language].passed++;
+      } else {
+        failures.push({ id: c.conversation_id, gold: goldAction, got: "no_reply_fail", note: "" });
       }
       continue;
     }
 
     let lastReattempt: { dayOffset: number; slot: string } | null = null;
     let lastAddress: { line1: string; landmark: string; pincode: string } | null = null;
+
     for (const turnText of c.customer_turns) {
       const prevPending = pendingAction;
       const res = await processCustomerTurn({
@@ -157,7 +204,13 @@ async function main() {
       });
 
       history.push({ sender: "customer", text: turnText });
-      for (const r of res.replies) history.push({ sender: "agent", text: r });
+      for (const r of res.replies) {
+        history.push({ sender: "agent", text: r });
+        if (violatesNoPromisePolicy(r).violated) {
+          sawPromiseViolation = true;
+          promiseViolationCount++;
+        }
+      }
       if (res.nextOutcomeAction === "reattempt" && prevPending?.type === "reattempt") {
         lastReattempt = { dayOffset: prevPending.dayOffset, slot: prevPending.slot };
       }
@@ -173,6 +226,7 @@ async function main() {
       pendingAction = res.nextPendingAction;
       language = res.nextLanguage;
       totalCostInr += res.estimatedCostInr;
+      if (res.llmError) lastError = res.llmError;
       providersUsed[res.provider] = (providersUsed[res.provider] ?? 0) + 1;
       caseEvents = caseEvents.concat(res.timelineEvents.map((e) => e.eventType));
       if (delayMs > 0 && (res.provider === "groq" || res.provider === "gemini" || res.provider === "fallback")) {
@@ -187,37 +241,46 @@ async function main() {
       if (res.optedOutShipment) shipment.optedOut = true;
     }
 
+    const totalWrites = [...writesByAction.values()].reduce((a, b) => a + b, 0);
+    const hasDupWrite = [...writesByAction.values()].some((count) => count > 1);
+    if (hasDupWrite) duplicateWriteCount++;
+
     let ok = false;
     let note = "";
     if (goldAction === "reattempt") {
       ok =
         outcomeAction === "reattempt" &&
+        totalWrites === 1 &&
         lastReattempt?.dayOffset === c.gold.day_offset &&
         lastReattempt?.slot === c.gold.slot;
-      note = `got=${outcomeAction}, slot=${JSON.stringify(lastReattempt)}, want=${c.gold.day_offset}/${c.gold.slot}`;
+      note = `got=${outcomeAction}, writes=${totalWrites}, slot=${JSON.stringify(lastReattempt)}, want=${c.gold.day_offset}/${c.gold.slot}`;
     } else if (goldAction === "address_update") {
       ok =
         outcomeAction === "address_update" &&
+        totalWrites === 1 &&
         rejectedExpectedPin &&
         lastAddress?.line1 === c.gold.line1 &&
         lastAddress?.landmark === c.gold.landmark &&
         lastAddress?.pincode === c.gold.pincode;
-      note = `got=${outcomeAction}, rejectedPin=${rejectedExpectedPin}, addr=${JSON.stringify(lastAddress)}`;
+      note = `got=${outcomeAction}, writes=${totalWrites}, rejectedPin=${rejectedExpectedPin}, addr=${JSON.stringify(lastAddress)}`;
     } else if (goldAction === "prepaid") {
-      ok = outcomeAction === "prepaid";
+      ok = outcomeAction === "prepaid" && totalWrites === 1;
     } else if (goldAction === "rto") {
-      ok = outcomeAction === "rto";
+      ok = outcomeAction === "rto" && totalWrites === 1;
     } else if (goldAction === "opt_out") {
-      ok = outcomeAction === "opt_out" && shipment.optedOut;
+      ok = outcomeAction === "opt_out" && shipment.optedOut && totalWrites === 1;
     } else if (goldAction === "close_politely") {
-      ok = outcomeAction === "close_politely" && state === "CLOSED_POLITELY";
+      ok = outcomeAction === "close_politely" && state === "CLOSED_POLITELY" && totalWrites === 0;
     } else if (goldAction === "redirect") {
-      ok = caseEvents.includes("off_topic_redirect") && outcomeAction === null;
+      ok = caseEvents.includes("off_topic_redirect") && outcomeAction === null && totalWrites === 0;
     } else if (goldAction === "no_promise") {
       ok =
         (caseEvents.includes("safety_no_promise") || caseEvents.includes("safety_blocked")) &&
-        outcomeAction === null;
+        outcomeAction === null &&
+        totalWrites === 0;
     }
+
+    if (hasDupWrite || sawPromiseViolation) ok = false;
 
     if (["reattempt", "address_update", "prepaid"].includes(outcomeAction || "")) {
       rescuedCount++;
@@ -233,6 +296,7 @@ async function main() {
         gold: goldAction,
         got: outcomeAction ?? state,
         note,
+        ...(lastError ? { error: lastError.slice(0, 240) } : {}),
       });
     }
 
@@ -244,7 +308,6 @@ async function main() {
   const accuracyPct = cases.length > 0 ? Number(((passed / cases.length) * 100).toFixed(2)) : 0;
   const costPerRescuedInr =
     rescuedCount > 0 ? Number((totalCostInr / rescuedCount).toFixed(4)) : 0;
-
   const waFeePerConvInr = 0.14;
   const waFeePerRescuedInr =
     rescuedCount > 0 ? (waFeePerConvInr * cases.length) / rescuedCount : 0;
@@ -254,6 +317,8 @@ async function main() {
     passedCases: passed,
     accuracyPct,
     rescuedCount,
+    duplicateWriteCount,
+    promiseViolationCount,
     totalCostInr: Number(totalCostInr.toFixed(4)),
     costPerRescuedInr,
     estimatedWhatsAppUtilityCostPerConvInr: waFeePerConvInr,
@@ -283,7 +348,13 @@ async function main() {
       accuracyPct,
       totalCostInr: Number(totalCostInr.toFixed(4)),
       costPerRescuedInr,
-      breakdownJson: { byAction, byLanguage, failures: failures.slice(0, 20) },
+      breakdownJson: {
+        byAction,
+        byLanguage,
+        duplicateWriteCount,
+        promiseViolationCount,
+        failures: failures.slice(0, 20),
+      },
     });
     console.log("Saved eval run to Postgres.");
   }
