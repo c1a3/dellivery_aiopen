@@ -27,7 +27,11 @@ export async function POST(
       return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
     }
 
-    const [s] = await db.select().from(shipments).where(eq(shipments.awb, conv.awb)).limit(1);
+    const [s] = await db
+      .select()
+      .from(shipments)
+      .where(eq(shipments.id, conv.shipmentId))
+      .limit(1);
     if (s?.optedOut || conv.state === "OPTED_OUT") {
       return NextResponse.json(
         { error: "Customer has opted out (STOP). Outbound replies are blocked." },
@@ -58,6 +62,8 @@ export async function POST(
 
     await db.insert(timelineEvents).values({
       id: makeId("evt"),
+      shipmentId: conv.shipmentId,
+      tenantHash: conv.tenantHash,
       awb: conv.awb,
       conversationId: id,
       eventType: "ops_reply_sent",

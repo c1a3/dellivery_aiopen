@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { RefreshCw, Plus, Bell, Search, ArrowRight, AlertCircle } from "lucide-react";
 import { AppShell } from "./app-shell";
 import { DEFAULT_BRAND_POLICIES } from "@/lib/brands";
+import { runRemindersAction, spawnSandboxNdrAction, syncTmsAction } from "@/app/actions";
 
 interface ConversationRow {
   id: string;
@@ -131,13 +132,8 @@ export function OpsConsole() {
     setBusyAction("sync");
     setBanner(null);
     try {
-      const res = await fetch("/api/tms/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 15, maxPages: 1 }),
-      });
-      const json = (await res.json()) as { ok?: boolean; fetched?: number; created?: number; error?: string };
-      if (!res.ok) throw new Error(json.error || "TMS sync failed");
+      const json = await syncTmsAction();
+      if (!json.ok) throw new Error(json.error || "TMS sync failed");
       setBanner({
         kind: "ok",
         text: `Synced ${json.fetched ?? 0} open NDR(s) from TMS (${json.created ?? 0} new chats started).`,
@@ -154,13 +150,8 @@ export function OpsConsole() {
     setBusyAction("remind");
     setBanner(null);
     try {
-      const res = await fetch("/api/reminders/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ minAgeMinutes: 0 }),
-      });
-      const json = (await res.json()) as { reminded?: number; handedOff?: number; error?: string };
-      if (!res.ok) throw new Error(json.error || "Reminder sweep failed");
+      const json = await runRemindersAction();
+      if (!json.ok) throw new Error(json.error || "Reminder sweep failed");
       setBanner({
         kind: "ok",
         text: `Reminder sweep complete: ${json.reminded ?? 0} reminded, ${json.handedOff ?? 0} handed to ops.`,
@@ -177,13 +168,11 @@ export function OpsConsole() {
     setBusyAction("spawn");
     setBanner(null);
     try {
-      const res = await fetch("/api/tms/sandbox-ndr", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason_code: spawnReason, language: spawnLang }),
+      const json = await spawnSandboxNdrAction({
+        reason_code: spawnReason,
+        language: spawnLang,
       });
-      const json = (await res.json()) as { conversationId?: string; awb?: string; error?: string };
-      if (!res.ok) throw new Error(json.error || "Failed to create sandbox NDR");
+      if (!json.ok) throw new Error(json.error || "Failed to create sandbox NDR");
       setShowSpawn(false);
       if (json.conversationId) {
         router.push(`/conversations/${json.conversationId}`);

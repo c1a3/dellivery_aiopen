@@ -18,7 +18,12 @@ export async function POST(
     const db = getDb();
 
     const [conv] = await db
-      .select({ id: conversations.id, awb: conversations.awb })
+      .select({
+        id: conversations.id,
+        shipmentId: conversations.shipmentId,
+        tenantHash: conversations.tenantHash,
+        awb: conversations.awb,
+      })
       .from(conversations)
       .where(eq(conversations.id, id))
       .limit(1);
@@ -33,6 +38,8 @@ export async function POST(
 
     await db.insert(timelineEvents).values({
       id: makeId("evt"),
+      shipmentId: conv.shipmentId,
+      tenantHash: conv.tenantHash,
       awb: conv.awb,
       conversationId: id,
       eventType: enabled ? "human_takeover_enabled" : "human_takeover_released",

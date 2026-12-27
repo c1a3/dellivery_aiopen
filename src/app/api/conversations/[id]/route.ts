@@ -21,6 +21,7 @@ export async function GET(
     const convRows = await db
       .select({
         id: conversations.id,
+        shipmentId: conversations.shipmentId,
         awb: conversations.awb,
         source: conversations.source,
         language: conversations.language,
@@ -47,7 +48,7 @@ export async function GET(
     }
 
     const [shipRows, msgRows, evtRows, writeRows] = await Promise.all([
-      db.select().from(shipments).where(eq(shipments.awb, conv.awb)).limit(1),
+      db.select().from(shipments).where(eq(shipments.id, conv.shipmentId)).limit(1),
       db
         .select()
         .from(messages)
@@ -56,12 +57,12 @@ export async function GET(
       db
         .select()
         .from(timelineEvents)
-        .where(eq(timelineEvents.awb, conv.awb))
+        .where(eq(timelineEvents.shipmentId, conv.shipmentId))
         .orderBy(desc(timelineEvents.createdAt)),
       db
         .select()
         .from(tmsWrites)
-        .where(eq(tmsWrites.awb, conv.awb))
+        .where(eq(tmsWrites.shipmentId, conv.shipmentId))
         .orderBy(desc(tmsWrites.createdAt)),
     ]);
 

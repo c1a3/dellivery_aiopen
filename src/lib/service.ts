@@ -18,7 +18,13 @@ import {
   type ShipmentSnapshot,
 } from "./agent";
 import { DEFAULT_BRAND_POLICIES, getDefaultBrandPolicy, type BrandPolicy } from "./brands";
-import { decryptSecret, encryptSecret, makeId } from "./crypto";
+import {
+  decryptSecret,
+  encryptSecret,
+  getTenantHash,
+  makeId,
+  makeShipmentId,
+} from "./crypto";
 import { maskPii } from "./pii";
 import type { SupportedLanguage } from "./safety";
 import {
@@ -30,17 +36,24 @@ import {
 
 export function createDbOutbox(db: DbClient): WriteOutboxAdapter {
   return {
-    async findByKey(idempotencyKey) {
+    async findByKey(idempotencyKey, tenantHash = "default") {
       const rows = await db
         .select()
         .from(tmsWrites)
-        .where(eq(tmsWrites.idempotencyKey, idempotencyKey))
+        .where(
+          and(
+            eq(tmsWrites.tenantHash, tenantHash),
+            eq(tmsWrites.idempotencyKey, idempotencyKey)
+          )
+        )
         .limit(1);
       const r = rows[0];
       if (!r) return null;
       return {
         id: r.id,
         idempotencyKey: r.idempotencyKey,
+        shipmentId: r.shipmentId,
+        tenantHash: r.tenantHash,
         awb: r.awb,
         conversationId: r.conversationId,
         action: r.action,
@@ -54,12 +67,16 @@ export function createDbOutbox(db: DbClient): WriteOutboxAdapter {
       };
     },
     async upsertPending(rec) {
+      const tenantHash = rec.tenantHash || "default";
+      const shipmentId = rec.shipmentId || makeShipmentId(tenantHash, rec.awb);
       const id = makeId("tw");
       await db
         .insert(tmsWrites)
         .values({
           id,
           idempotencyKey: rec.idempotencyKey,
+          shipmentId,
+          tenantHash,
           awb: rec.awb,
           conversationId: rec.conversationId ?? null,
           action: rec.action,
@@ -68,13 +85,21 @@ export function createDbOutbox(db: DbClient): WriteOutboxAdapter {
           status: "PENDING",
           attempts: 0,
         })
-        .onConflictDoNothing({ target: tmsWrites.idempotencyKey });
+        .onConflictDoNothing({ target: [tmsWrites.tenantHash, tmsWrites.idempotencyKey] });
 
-      const found = await this.findByKey(rec.idempotencyKey);
+      const found = await this.findByKey(rec.idempotencyKey, tenantHash);
       if (!found) throw new Error("Failed to persist TMS outbox record");
       return found;
     },
-    async recordAttempt(key, attempts, status, lastHttpStatus, lastError, response) {
+    async recordAttempt(
+      key,
+      attempts,
+      status,
+      lastHttpStatus,
+      lastError,
+      response,
+      tenantHash = "default"
+    ) {
       await db
         .update(tmsWrites)
         .set({
@@ -85,7 +110,7 @@ export function createDbOutbox(db: DbClient): WriteOutboxAdapter {
           ...(response !== undefined ? { responseJson: response } : {}),
           updatedAt: new Date(),
         })
-        .where(eq(tmsWrites.idempotencyKey, key));
+        .where(and(eq(tmsWrites.tenantHash, tenantHash), eq(tmsWrites.idempotencyKey, key)));
     },
   };
 }
@@ -100,7 +125,6 @@ export function createDbPincodeCache(db: DbClient): PincodeCacheAdapter {
         .limit(1);
       const r = rows[0];
       if (!r) return null;
-      // Cache valid for 7 days.
       if (Date.now() - new Date(r.checkedAt).getTime() > 7 * 24 * 60 * 60 * 1000) {
         return null;
       }
@@ -182,12 +206,18 @@ export async function ensureBrandDefaults(db = getDb()): Promise<void> {
 export async function upsertShipmentFromNdr(
   ndr: TmsNdrEvent,
   source: "ops" | "eval" | "webhook",
-  db = getDb()
-): Promise<ShipmentSnapshot> {
+  db = getDb(),
+  tenantApiKey?: string | null
+): Promise<ShipmentSnapshot & { id: string; tenantHash: string }> {
+  const tenantHash = getTenantHash(tenantApiKey ?? process.env.TMS_API_KEY);
+  const id = makeShipmentId(tenantHash, ndr.awb);
   const attemptedAt = ndr.attempted_at ? new Date(ndr.attempted_at) : null;
+
   await db
     .insert(shipments)
     .values({
+      id,
+      tenantHash,
       awb: ndr.awb,
       ndrId: ndr.ndr_id,
       brand: ndr.brand,
@@ -210,7 +240,7 @@ export async function upsertShipmentFromNdr(
       updatedAt: new Date(),
     })
     .onConflictDoUpdate({
-      target: shipments.awb,
+      target: shipments.id,
       set: {
         ndrId: ndr.ndr_id,
         brand: ndr.brand,
@@ -218,16 +248,21 @@ export async function upsertShipmentFromNdr(
         courierRemark: ndr.courier_remark ?? null,
         attemptNo: ndr.attempt_no ?? 1,
         codAmount: Number(ndr.cod_amount ?? 0),
+        customerName: ndr.customer.name,
+        customerPhone: ndr.customer.phone,
         preferredLanguage: ndr.customer.preferred_language ?? null,
+        addressLine1: ndr.address.line1,
         addressCity: ndr.address.city,
         addressPincode: ndr.address.pincode,
         updatedAt: new Date(),
       },
     });
 
-  const rows = await db.select().from(shipments).where(eq(shipments.awb, ndr.awb)).limit(1);
+  const rows = await db.select().from(shipments).where(eq(shipments.id, id)).limit(1);
   const s = rows[0];
   return {
+    id: s.id,
+    tenantHash: s.tenantHash,
     awb: s.awb,
     ndrId: s.ndrId,
     brand: s.brand,
@@ -247,7 +282,7 @@ export async function upsertShipmentFromNdr(
 }
 
 export async function startConversationForShipment(params: {
-  shipment: ShipmentSnapshot;
+  shipment: ShipmentSnapshot & { id: string; tenantHash: string };
   source: "ops" | "eval";
   tmsApiKey?: string;
   db?: DbClient;
@@ -258,6 +293,8 @@ export async function startConversationForShipment(params: {
 
   await db.insert(conversations).values({
     id: conversationId,
+    shipmentId: params.shipment.id,
+    tenantHash: params.shipment.tenantHash,
     awb: params.shipment.awb,
     source: params.source,
     language: opening.language,
@@ -284,6 +321,8 @@ export async function startConversationForShipment(params: {
 
   await db.insert(timelineEvents).values({
     id: makeId("evt"),
+    shipmentId: params.shipment.id,
+    tenantHash: params.shipment.tenantHash,
     awb: params.shipment.awb,
     conversationId,
     eventType: "conversation_started",
@@ -310,7 +349,11 @@ export async function handleIncomingCustomerMessage(params: {
     throw new Error("CONVERSATION_NOT_FOUND");
   }
 
-  const shipRows = await db.select().from(shipments).where(eq(shipments.awb, conv.awb)).limit(1);
+  const shipRows = await db
+    .select()
+    .from(shipments)
+    .where(eq(shipments.id, conv.shipmentId))
+    .limit(1);
   const s = shipRows[0];
   if (!s) {
     throw new Error("SHIPMENT_NOT_FOUND");
@@ -367,7 +410,6 @@ export async function handleIncomingCustomerMessage(params: {
     tms,
   });
 
-  // Save incoming customer message (with PII-masked copy for audit).
   await db.insert(messages).values({
     id: makeId("msg"),
     conversationId: conv.id,
@@ -377,7 +419,6 @@ export async function handleIncomingCustomerMessage(params: {
     provider: "customer",
   });
 
-  // Save agent reply(ies).
   for (let i = 0; i < turn.replies.length; i++) {
     await db.insert(messages).values({
       id: makeId("msg"),
@@ -389,10 +430,11 @@ export async function handleIncomingCustomerMessage(params: {
     });
   }
 
-  // Persist timeline events.
   for (const evt of turn.timelineEvents) {
     await db.insert(timelineEvents).values({
       id: makeId("evt"),
+      shipmentId: s.id,
+      tenantHash: s.tenantHash,
       awb: s.awb,
       conversationId: conv.id,
       eventType: evt.eventType,
@@ -405,12 +447,12 @@ export async function handleIncomingCustomerMessage(params: {
     await db
       .update(shipments)
       .set({ optedOut: true, tmsStatus: "closed", updatedAt: new Date() })
-      .where(eq(shipments.awb, s.awb));
+      .where(eq(shipments.id, s.id));
   } else if (turn.resolved && turn.nextOutcomeAction && turn.nextOutcomeAction !== "close_politely") {
     await db
       .update(shipments)
       .set({ tmsStatus: "closed", updatedAt: new Date() })
-      .where(eq(shipments.awb, s.awb));
+      .where(eq(shipments.id, s.id));
   }
 
   await db
@@ -435,10 +477,6 @@ export async function handleIncomingCustomerMessage(params: {
   };
 }
 
-/**
- * Runs the no-reply reminder sweep: sends ONE reminder per unanswered OPEN conversation,
- * then hands off to ops on the next sweep so we never spam customers.
- */
 export async function runReminderSweep(params?: {
   minAgeMinutes?: number;
   conversationId?: string;
@@ -472,7 +510,11 @@ export async function runReminderSweep(params?: {
   for (const conv of openConvs) {
     if (conv.state !== "OPEN" || conv.humanTakeover) continue;
 
-    const shipRows = await db.select().from(shipments).where(eq(shipments.awb, conv.awb)).limit(1);
+    const shipRows = await db
+      .select()
+      .from(shipments)
+      .where(eq(shipments.id, conv.shipmentId))
+      .limit(1);
     const s = shipRows[0];
     if (!s || s.optedOut) continue;
 
@@ -500,6 +542,8 @@ export async function runReminderSweep(params?: {
         .where(eq(conversations.id, conv.id));
       await db.insert(timelineEvents).values({
         id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
         awb: s.awb,
         conversationId: conv.id,
         eventType: "reminder_sent",
@@ -518,6 +562,8 @@ export async function runReminderSweep(params?: {
         .where(eq(conversations.id, conv.id));
       await db.insert(timelineEvents).values({
         id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
         awb: s.awb,
         conversationId: conv.id,
         eventType: "no_reply_handoff",
@@ -546,11 +592,11 @@ export async function syncOpenNdrsFromTms(params?: {
 
   let created = 0;
   for (const ndr of slice) {
-    const shipment = await upsertShipmentFromNdr(ndr, "ops", db);
+    const shipment = await upsertShipmentFromNdr(ndr, "ops", db, apiKey);
     const existingConv = await db
       .select({ id: conversations.id })
       .from(conversations)
-      .where(and(eq(conversations.awb, shipment.awb), eq(conversations.source, "ops")))
+      .where(and(eq(conversations.shipmentId, shipment.id), eq(conversations.source, "ops")))
       .limit(1);
 
     if (existingConv.length === 0) {
@@ -611,5 +657,4 @@ export async function getLiveMetrics(sourceFilter?: string, db = getDb()) {
   };
 }
 
-// Keep unused drizzle helper avoided cleanly.
 export { isNull };

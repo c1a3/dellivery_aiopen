@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const shipment = await upsertShipmentFromNdr(ndr, "eval");
+    const shipment = await upsertShipmentFromNdr(ndr, "eval", undefined, body.tms_api_key);
     const started = await startConversationForShipment({
       shipment,
       source: "eval",

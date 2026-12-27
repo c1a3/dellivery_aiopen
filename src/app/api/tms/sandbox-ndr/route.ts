@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ndr = (await tms.getNdrByAwb(awb)) ?? (created as unknown as TmsNdrEvent);
-    const shipment = await upsertShipmentFromNdr(ndr, "ops");
+    const shipment = await upsertShipmentFromNdr(ndr, "ops", undefined, apiKey);
     const started = await startConversationForShipment({ shipment, source: "ops" });
 
     return NextResponse.json({

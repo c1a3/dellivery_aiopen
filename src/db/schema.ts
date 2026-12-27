@@ -13,7 +13,10 @@ import {
 export const shipments = pgTable(
   "shipments",
   {
-    awb: text("awb").primaryKey(),
+    // Composite key string `${tenantHash}:${awb}` isolates tenants that share an AWB.
+    id: text("id").primaryKey(),
+    tenantHash: text("tenant_hash").notNull().default("default"),
+    awb: text("awb").notNull(),
     ndrId: text("ndr_id").notNull(),
     brand: text("brand").notNull(),
     reasonCode: text("reason_code").notNull(),
@@ -35,6 +38,8 @@ export const shipments = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    uniqueIndex("shipments_tenant_awb_idx").on(table.tenantHash, table.awb),
+    index("shipments_awb_idx").on(table.awb),
     index("shipments_reason_idx").on(table.reasonCode),
     index("shipments_brand_idx").on(table.brand),
     index("shipments_status_idx").on(table.tmsStatus),
@@ -45,14 +50,16 @@ export const conversations = pgTable(
   "conversations",
   {
     id: text("id").primaryKey(),
-    awb: text("awb")
+    shipmentId: text("shipment_id")
       .notNull()
-      .references(() => shipments.awb, { onDelete: "cascade" }),
+      .references(() => shipments.id, { onDelete: "cascade" }),
+    tenantHash: text("tenant_hash").notNull().default("default"),
+    awb: text("awb").notNull(),
     source: text("source").notNull().default("ops"), // 'ops' | 'eval'
     language: text("language").notNull().default("en"), // 'en' | 'hinglish' | 'hi' | 'ta'
     // OPEN -> AWAITING_CONFIRM -> RESOLVED | RTO_CONFIRMED | OPTED_OUT | CLOSED_POLITELY | HANDOFF
     state: text("state").notNull().default("OPEN"),
-    outcomeAction: text("outcome_action"), // 'reattempt' | 'address_update' | 'prepaid' | 'rto' | 'opt_out' | 'close_politely' | 'no_reply' | null
+    outcomeAction: text("outcome_action"),
     pendingActionJson: jsonb("pending_action_json"),
     humanTakeover: boolean("human_takeover").notNull().default(false),
     reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
@@ -68,6 +75,7 @@ export const conversations = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index("conversations_shipment_idx").on(table.shipmentId),
     index("conversations_awb_idx").on(table.awb),
     index("conversations_state_idx").on(table.state),
     index("conversations_source_idx").on(table.source),
@@ -94,9 +102,11 @@ export const timelineEvents = pgTable(
   "timeline_events",
   {
     id: text("id").primaryKey(),
-    awb: text("awb")
+    shipmentId: text("shipment_id")
       .notNull()
-      .references(() => shipments.awb, { onDelete: "cascade" }),
+      .references(() => shipments.id, { onDelete: "cascade" }),
+    tenantHash: text("tenant_hash").notNull().default("default"),
+    awb: text("awb").notNull(),
     conversationId: text("conversation_id"),
     eventType: text("event_type").notNull(),
     summary: text("summary").notNull(),
@@ -104,21 +114,22 @@ export const timelineEvents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index("timeline_awb_created_idx").on(table.awb, table.createdAt),
+    index("timeline_shipment_created_idx").on(table.shipmentId, table.createdAt),
     index("timeline_conv_idx").on(table.conversationId),
   ]
 );
 
 // Outbox table: row + deterministic idempotency_key are persisted BEFORE any TMS write POST.
-// If the HTTP response drops after the TMS succeeds, retrying reuses the exact same key.
 export const tmsWrites = pgTable(
   "tms_writes",
   {
     id: text("id").primaryKey(),
     idempotencyKey: text("idempotency_key").notNull(),
-    awb: text("awb")
+    shipmentId: text("shipment_id")
       .notNull()
-      .references(() => shipments.awb, { onDelete: "cascade" }),
+      .references(() => shipments.id, { onDelete: "cascade" }),
+    tenantHash: text("tenant_hash").notNull().default("default"),
+    awb: text("awb").notNull(),
     conversationId: text("conversation_id"),
     action: text("action").notNull(), // 'reattempt' | 'address' | 'payment-mode' | 'rto' | 'opt-out'
     endpoint: text("endpoint").notNull(),
@@ -132,8 +143,8 @@ export const tmsWrites = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex("tms_writes_idem_key_idx").on(table.idempotencyKey),
-    index("tms_writes_awb_idx").on(table.awb),
+    uniqueIndex("tms_writes_tenant_idem_idx").on(table.tenantHash, table.idempotencyKey),
+    index("tms_writes_shipment_idx").on(table.shipmentId),
   ]
 );
 
@@ -148,7 +159,7 @@ export const pincodeCache = pgTable("pincode_cache", {
 
 export const brandConfigs = pgTable("brand_configs", {
   brand: text("brand").primaryKey(),
-  tone: text("tone").notNull().default("warm_concise"), // 'warm_concise' | 'formal' | 'friendly_casual'
+  tone: text("tone").notNull().default("warm_concise"),
   allowedActions: jsonb("allowed_actions").$type<string[]>().notNull(),
   languages: jsonb("languages").$type<string[]>().notNull(),
   allowPrepaid: boolean("allow_prepaid").notNull().default(true),

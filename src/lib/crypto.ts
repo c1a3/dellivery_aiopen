@@ -1,11 +1,24 @@
 import crypto from "crypto";
 
 function deriveKey(): Buffer {
-  const secret =
-    process.env.APP_SYNC_SECRET ||
-    process.env.TMS_API_KEY ||
-    "dev-only-ephemeral-secret-change-in-prod";
+  const secret = process.env.APP_ENCRYPTION_KEY?.trim() || process.env.APP_SYNC_SECRET?.trim();
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("APP_ENCRYPTION_KEY or APP_SYNC_SECRET must be set in production");
+    }
+    return crypto.createHash("sha256").update("local-test-only-key").digest();
+  }
   return crypto.createHash("sha256").update(secret).digest();
+}
+
+export function getTenantHash(apiKey?: string | null): string {
+  const clean = apiKey?.trim();
+  if (!clean) return "default";
+  return sha256Hex(clean).slice(0, 16);
+}
+
+export function makeShipmentId(tenantHash: string, awb: string): string {
+  return `${tenantHash}:${awb}`;
 }
 
 export function encryptSecret(plain: string): string {

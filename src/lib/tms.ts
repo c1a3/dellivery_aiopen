@@ -35,6 +35,8 @@ export interface PincodeResult {
 export interface WriteOutboxRecord {
   id: string;
   idempotencyKey: string;
+  shipmentId?: string;
+  tenantHash?: string;
   awb: string;
   conversationId?: string | null;
   action: string;
@@ -48,7 +50,7 @@ export interface WriteOutboxRecord {
 }
 
 export interface WriteOutboxAdapter {
-  findByKey(idempotencyKey: string): Promise<WriteOutboxRecord | null>;
+  findByKey(idempotencyKey: string, tenantHash?: string): Promise<WriteOutboxRecord | null>;
   upsertPending(record: Omit<WriteOutboxRecord, "id" | "status" | "attempts">): Promise<WriteOutboxRecord>;
   recordAttempt(
     idempotencyKey: string,
@@ -56,7 +58,8 @@ export interface WriteOutboxAdapter {
     status: "PENDING" | "SUCCEEDED" | "FAILED",
     lastHttpStatus?: number | null,
     lastError?: string | null,
-    response?: Record<string, unknown> | null
+    response?: Record<string, unknown> | null,
+    tenantHash?: string
   ): Promise<void>;
 }
 
@@ -102,20 +105,23 @@ export function buildIdempotencyKey(
   awb: string,
   ndrId: string,
   action: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  tenantHash = "default"
 ): string {
-  const digest = sha256Hex(`${awb}:${ndrId}:${action}:${canonicalizeJson(payload)}`);
+  const digest = sha256Hex(`${tenantHash}:${awb}:${ndrId}:${action}:${canonicalizeJson(payload)}`);
   return `ndr_${digest.slice(0, 32)}`;
 }
 
 export function createInMemoryOutbox(): WriteOutboxAdapter {
   const store = new Map<string, WriteOutboxRecord>();
+  const sk = (key: string, tenantHash?: string) => `${tenantHash || "default"}:${key}`;
   return {
-    async findByKey(key) {
-      return store.get(key) ?? null;
+    async findByKey(key, tenantHash) {
+      return store.get(sk(key, tenantHash)) ?? null;
     },
     async upsertPending(rec) {
-      const existing = store.get(rec.idempotencyKey);
+      const k = sk(rec.idempotencyKey, rec.tenantHash);
+      const existing = store.get(k);
       if (existing) return existing;
       const created: WriteOutboxRecord = {
         ...rec,
@@ -123,18 +129,19 @@ export function createInMemoryOutbox(): WriteOutboxAdapter {
         status: "PENDING",
         attempts: 0,
       };
-      store.set(rec.idempotencyKey, created);
+      store.set(k, created);
       return created;
     },
-    async recordAttempt(key, attempts, status, lastHttpStatus, lastError, response) {
-      const cur = store.get(key);
+    async recordAttempt(key, attempts, status, lastHttpStatus, lastError, response, tenantHash) {
+      const k = sk(key, tenantHash);
+      const cur = store.get(k);
       if (!cur) return;
       cur.attempts = attempts;
       cur.status = status;
       cur.lastHttpStatus = lastHttpStatus ?? cur.lastHttpStatus;
       cur.lastError = lastError ?? null;
       if (response !== undefined) cur.response = response;
-      store.set(key, cur);
+      store.set(k, cur);
     },
   };
 }
@@ -436,14 +443,17 @@ export class TmsClient {
         `/v1/pincodes/${encodeURIComponent(clean)}`
       );
       const data = res.data ?? {};
+      // Fail closed: reject explicit valid===false, and never default HTTP 200 without a boolean field to true.
       const serviceable =
-        typeof data.serviceable === "boolean"
-          ? data.serviceable
-          : typeof data.is_serviceable === "boolean"
-            ? data.is_serviceable
-            : typeof data.cod_available === "boolean"
-              ? data.cod_available
-              : res.status === 200;
+        data.valid === false
+          ? false
+          : typeof data.serviceable === "boolean"
+            ? data.serviceable
+            : typeof data.is_serviceable === "boolean"
+              ? data.is_serviceable
+              : typeof data.cod_available === "boolean"
+                ? data.cod_available
+                : false;
 
       const result: PincodeResult = {
         pincode: clean,
@@ -468,6 +478,48 @@ export class TmsClient {
     }
   }
 
+  private async reconcileWriteFromTms(
+    awb: string,
+    action: "reattempt" | "address" | "payment-mode" | "rto" | "opt-out",
+    payload: Record<string, unknown>
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      const ship = await this.getShipment(awb);
+      if (!ship || typeof ship !== "object") return null;
+
+      if (action === "reattempt") {
+        const na = ship.next_attempt as { date?: string; slot?: string } | undefined;
+        if (na?.date === payload.date && na?.slot === payload.slot) {
+          return { reconciled: true, shipment: ship };
+        }
+      } else if (action === "address") {
+        const addr = ship.address as { line1?: string; landmark?: string; pincode?: string } | undefined;
+        if (
+          addr?.pincode === payload.pincode &&
+          (!payload.line1 || addr?.line1 === payload.line1) &&
+          (!payload.landmark || addr?.landmark === payload.landmark)
+        ) {
+          return { reconciled: true, shipment: ship };
+        }
+      } else if (action === "payment-mode") {
+        if (String(ship.payment_mode || "").toLowerCase() === "prepaid") {
+          return { reconciled: true, shipment: ship };
+        }
+      } else if (action === "rto") {
+        if (String(ship.status || "").toUpperCase().includes("RTO")) {
+          return { reconciled: true, shipment: ship };
+        }
+      } else if (action === "opt-out") {
+        if (ship.opted_out === true) {
+          return { reconciled: true, shipment: ship };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async executeIdempotentWrite(params: {
     awb: string;
     ndrId: string;
@@ -478,17 +530,21 @@ export class TmsClient {
   }): Promise<{
     idempotencyKey: string;
     deduplicated: boolean;
+    reconciled?: boolean;
     attempts: number;
     response: Record<string, unknown>;
   }> {
+    const tenantHash = this.keyBucket;
+    const shipmentId = `${tenantHash}:${params.awb}`;
     const idempotencyKey = buildIdempotencyKey(
       params.awb,
       params.ndrId,
       params.action,
-      params.payload
+      params.payload,
+      tenantHash
     );
 
-    const existing = await this.outbox.findByKey(idempotencyKey);
+    const existing = await this.outbox.findByKey(idempotencyKey, tenantHash);
     if (existing && existing.status === "SUCCEEDED") {
       this.log("write_deduplicated", {
         awb: params.awb,
@@ -506,6 +562,8 @@ export class TmsClient {
     // Persist PENDING intent + key BEFORE the network call.
     await this.outbox.upsertPending({
       idempotencyKey,
+      shipmentId,
+      tenantHash,
       awb: params.awb,
       conversationId: params.conversationId ?? null,
       action: params.action,
@@ -523,7 +581,9 @@ export class TmsClient {
             attempt,
             "PENDING",
             status,
-            error
+            error,
+            undefined,
+            tenantHash
           );
         },
       });
@@ -534,7 +594,8 @@ export class TmsClient {
         "SUCCEEDED",
         res.status,
         null,
-        res.data
+        res.data,
+        tenantHash
       );
 
       return {
@@ -545,13 +606,43 @@ export class TmsClient {
       };
     } catch (err) {
       const status = err instanceof TmsApiError ? err.status : undefined;
+      // On ambiguous failures (dropped socket, timeout, 5xx), read back the shipment before giving up.
+      if (status === 0 || (status !== undefined && status >= 500) || status === undefined) {
+        const reconciled = await this.reconcileWriteFromTms(
+          params.awb,
+          params.action,
+          params.payload
+        );
+        if (reconciled) {
+          this.log("write_reconciled", { awb: params.awb, action: params.action, idempotencyKey });
+          await this.outbox.recordAttempt(
+            idempotencyKey,
+            this.maxRetries + 1,
+            "SUCCEEDED",
+            200,
+            null,
+            reconciled,
+            tenantHash
+          );
+          return {
+            idempotencyKey,
+            deduplicated: false,
+            reconciled: true,
+            attempts: this.maxRetries + 1,
+            response: reconciled,
+          };
+        }
+      }
+
       const msg = err instanceof Error ? err.message : String(err);
       await this.outbox.recordAttempt(
         idempotencyKey,
         this.maxRetries + 1,
         "FAILED",
         status,
-        msg
+        msg,
+        undefined,
+        tenantHash
       );
       throw err;
     }

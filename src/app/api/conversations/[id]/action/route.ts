@@ -46,7 +46,11 @@ export async function POST(
     if (!conv) {
       return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
     }
-    const [s] = await db.select().from(shipments).where(eq(shipments.awb, conv.awb)).limit(1);
+    const [s] = await db
+      .select()
+      .from(shipments)
+      .where(eq(shipments.id, conv.shipmentId))
+      .limit(1);
     if (!s) {
       return NextResponse.json({ error: "Shipment not found" }, { status: 404 });
     }
@@ -69,6 +73,8 @@ export async function POST(
         .where(eq(conversations.id, id));
       await db.insert(timelineEvents).values({
         id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
         awb: s.awb,
         conversationId: id,
         eventType: "voice_rescue_triggered",
@@ -114,9 +120,11 @@ export async function POST(
       await db
         .update(shipments)
         .set({ tmsStatus: "closed", updatedAt: new Date() })
-        .where(eq(shipments.awb, s.awb));
+        .where(eq(shipments.id, s.id));
       await db.insert(timelineEvents).values({
         id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
         awb: s.awb,
         conversationId: id,
         eventType: "tms_write_succeeded",
@@ -137,8 +145,14 @@ export async function POST(
           updatedAt: new Date(),
         })
         .where(eq(conversations.id, id));
+      await db
+        .update(shipments)
+        .set({ tmsStatus: "closed", updatedAt: new Date() })
+        .where(eq(shipments.id, s.id));
       await db.insert(timelineEvents).values({
         id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
         awb: s.awb,
         conversationId: id,
         eventType: "tms_write_succeeded",
@@ -167,9 +181,11 @@ export async function POST(
       await db
         .update(shipments)
         .set({ tmsStatus: "closed", updatedAt: new Date() })
-        .where(eq(shipments.awb, s.awb));
+        .where(eq(shipments.id, s.id));
       await db.insert(timelineEvents).values({
         id: makeId("evt"),
+        shipmentId: s.id,
+        tenantHash: s.tenantHash,
         awb: s.awb,
         conversationId: id,
         eventType: "tms_write_succeeded",
@@ -192,9 +208,11 @@ export async function POST(
     await db
       .update(shipments)
       .set({ optedOut: true, tmsStatus: "closed", updatedAt: new Date() })
-      .where(eq(shipments.awb, s.awb));
+      .where(eq(shipments.id, s.id));
     await db.insert(timelineEvents).values({
       id: makeId("evt"),
+      shipmentId: s.id,
+      tenantHash: s.tenantHash,
       awb: s.awb,
       conversationId: id,
       eventType: "opt_out_executed",

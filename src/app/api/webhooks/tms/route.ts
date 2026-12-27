@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     const existing = await db
       .select({ id: conversations.id })
       .from(conversations)
-      .where(and(eq(conversations.awb, shipment.awb), eq(conversations.source, "ops")))
+      .where(and(eq(conversations.shipmentId, shipment.id), eq(conversations.source, "ops")))
       .limit(1);
 
     let conversationId = existing[0]?.id;
@@ -33,6 +33,8 @@ export async function POST(req: NextRequest) {
 
     await db.insert(timelineEvents).values({
       id: makeId("evt"),
+      shipmentId: shipment.id,
+      tenantHash: shipment.tenantHash,
       awb: shipment.awb,
       conversationId,
       eventType: "webhook_received",

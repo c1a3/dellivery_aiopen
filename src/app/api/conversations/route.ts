@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
         tmsStatus: shipments.tmsStatus,
       })
       .from(conversations)
-      .innerJoin(shipments, eq(conversations.awb, shipments.awb))
+      .innerJoin(shipments, eq(conversations.shipmentId, shipments.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(desc(conversations.updatedAt))
       .limit(200);
