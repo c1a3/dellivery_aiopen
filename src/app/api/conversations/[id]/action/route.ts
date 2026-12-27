@@ -95,6 +95,13 @@ export async function POST(
     }
     const tms = createServerTmsClient(apiKey, db);
 
+    if (action.type !== "opt-out" && (s.optedOut || conv.state === "OPTED_OUT")) {
+      return NextResponse.json(
+        { error: "Customer has opted out (STOP). Manual actions are blocked." },
+        { status: 403 }
+      );
+    }
+
     if (action.type === "reattempt") {
       const valid = validateReattemptDate(action.date);
       if (!valid.ok) {

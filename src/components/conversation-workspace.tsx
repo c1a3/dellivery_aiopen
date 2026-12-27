@@ -139,11 +139,30 @@ export function ConversationWorkspace({ id }: { id: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
-      if (!res.ok) {
-        const j = (await res.json()) as { error?: string };
-        throw new Error(j.error || "Failed to send message");
+      const raw = await res.text();
+      let j: {
+        error?: string;
+        messages?: Array<{ text: string }>;
+        state?: string;
+      } = {};
+      try {
+        j = raw ? (JSON.parse(raw) as typeof j) : {};
+      } catch {
+        j = {};
       }
-      setCustomerInput("");
+      if (!res.ok) {
+        throw new Error(j.error || `Request failed (HTTP ${res.status})`);
+      }
+      if (!textToSend) {
+        setCustomerInput("");
+      }
+      if ((j.messages?.length ?? 0) === 0) {
+        setToast(
+          j.state === "OPTED_OUT"
+            ? "No reply sent — customer is opted out (STOP lock active)."
+            : "No AI reply sent — human takeover is active."
+        );
+      }
       await load();
     } catch (err) {
       setToast(err instanceof Error ? err.message : "Send failed");
@@ -176,13 +195,18 @@ export function ConversationWorkspace({ id }: { id: string }) {
 
   async function toggleTakeover(enabled: boolean) {
     setBusy("takeover");
+    setToast(null);
     try {
-      await fetch(`/api/conversations/${id}/takeover`, {
+      const res = await fetch(`/api/conversations/${id}/takeover`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
       });
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(j.error || `Takeover update failed (HTTP ${res.status})`);
       await load();
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Takeover update failed");
     } finally {
       setBusy(null);
     }
@@ -399,7 +423,7 @@ export function ConversationWorkspace({ id }: { id: string }) {
                   className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium bg-[#1e3a5f] text-white rounded hover:bg-[#162c49] disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  Send
+                  {busy === "customer" ? "Sending..." : "Send"}
                 </button>
               </form>
             </div>
@@ -409,7 +433,7 @@ export function ConversationWorkspace({ id }: { id: string }) {
                 <button
                   key={qt.label}
                   type="button"
-                  disabled={busy !== null}
+                  disabled={busy !== null || isLocked}
                   onClick={() => void sendCustomerTurn(qt.text)}
                   className="text-[10px] px-2 py-1 rounded border border-[#d0d5dd] bg-[#f9fafb] text-[#344054] hover:bg-[#f0f4f8] disabled:opacity-50"
                 >
@@ -417,6 +441,20 @@ export function ConversationWorkspace({ id }: { id: string }) {
                 </button>
               ))}
             </div>
+            {isLocked ? (
+              <p className="text-[10px] text-rose-700">
+                Customer opted out (STOP lock active) — replies are suppressed.
+              </p>
+            ) : conversation.humanTakeover ? (
+              <p className="text-[10px] text-amber-800">
+                Human takeover active — AI stays silent (STOP still triggers opt-out).
+              </p>
+            ) : null}
+            {toast ? (
+              <p className="text-[10px] text-[#1e3a5f] bg-[#f0f4f8] border border-[#cbd5e1] rounded px-2 py-1">
+                {toast}
+              </p>
+            ) : null}
           </div>
         </section>
 
